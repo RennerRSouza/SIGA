@@ -7,6 +7,7 @@ jest.mock('react-native-vision-camera', () => ({
     hasPermission: true,
     requestPermission: jest.fn().mockResolvedValue(true),
   })),
+  usePhotoOutput: jest.fn(() => ({})),
 }));
 
 jest.mock('react-native-fast-tflite', () => ({
@@ -42,5 +43,52 @@ jest.mock('react-native-gesture-handler', () => {
       Simultaneous: () => ({}),
       Exclusive: () => ({}),
     },
+  };
+});
+
+jest.mock('react-native-fs', () => ({
+  DocumentDirectoryPath: '/mock/documents',
+  mkdir: jest.fn().mockResolvedValue(undefined),
+  copyFile: jest.fn().mockResolvedValue(undefined),
+  readFile: jest.fn().mockResolvedValue(''),
+  unlink: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@bam.tech/react-native-image-resizer', () => ({
+  __esModule: true,
+  default: {
+    createResizedImage: jest.fn().mockResolvedValue({
+      uri: 'file:///mock/resized.jpg',
+      path: '/mock/resized.jpg',
+      width: 640,
+      height: 640,
+      size: 1024,
+    }),
+  },
+}));
+
+jest.mock('react-native-image-picker', () => ({
+  launchImageLibrary: jest.fn().mockResolvedValue({didCancel: true}),
+  launchCamera: jest.fn().mockResolvedValue({didCancel: true}),
+}));
+
+jest.mock('react-native-sensors', () => ({
+  accelerometer: {
+    subscribe: jest.fn(() => ({unsubscribe: jest.fn()})),
+  },
+  setUpdateIntervalForType: jest.fn(),
+  SensorTypes: {accelerometer: 'accelerometer'},
+}));
+
+jest.mock('react-native-reanimated', () => {
+  const {View} = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View,
+      createAnimatedComponent: (c: unknown) => c,
+    },
+    useSharedValue: jest.fn((v: unknown) => ({value: v})),
+    useAnimatedStyle: jest.fn(() => ({})),
   };
 });

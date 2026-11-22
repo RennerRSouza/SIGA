@@ -98,6 +98,7 @@ class RegraOperacionalForm(forms.ModelForm):
             'tolerancia_erro_ia_pct',
             'limite_edicao_manual_pct',
             'exige_justificativa',
+            'bloquear_excesso_edicao',
             'horario_inicio',
             'horario_fim',
         ]
@@ -105,8 +106,15 @@ class RegraOperacionalForm(forms.ModelForm):
             'tolerancia_erro_ia_pct': 'Margem para Auditoria (%)',
             'limite_edicao_manual_pct': 'Limite Máximo de Edição Manual (%)',
             'exige_justificativa': 'Exigir Justificativa em Divergências',
+            'bloquear_excesso_edicao': 'Travar Envio ao Exceder Limite Máximo',
             'horario_inicio': 'Horário Inicial Permitido',
             'horario_fim': 'Horário Limite',
+        }
+        widgets = {
+            'tolerancia_erro_ia_pct': forms.NumberInput(attrs={'step': '0.1', 'min': '0', 'max': '100'}),
+            'limite_edicao_manual_pct': forms.NumberInput(attrs={'step': '0.1', 'min': '0', 'max': '100'}),
+            'horario_inicio': forms.TimeInput(format='%H:%M', attrs={'type': 'time'}),
+            'horario_fim': forms.TimeInput(format='%H:%M', attrs={'type': 'time'}),
         }
 
     def __init__(self, *args, **kwargs):
@@ -116,6 +124,25 @@ class RegraOperacionalForm(forms.ModelForm):
                 field.widget.attrs.setdefault('class', 'form-control')
             else:
                 field.widget.attrs.setdefault('class', 'form-check-input')
+
+    def clean(self):
+        cleaned = super().clean()
+        for pct_field in ('tolerancia_erro_ia_pct', 'limite_edicao_manual_pct'):
+            val = cleaned.get(pct_field)
+            if val is not None and (val < 0 or val > 100):
+                self.add_error(pct_field, "Informe um percentual entre 0% e 100%.")
+
+        inicio = cleaned.get('horario_inicio')
+        fim = cleaned.get('horario_fim')
+        if bool(inicio) != bool(fim):
+            campo_faltante = 'horario_fim' if inicio else 'horario_inicio'
+            self.add_error(
+                campo_faltante,
+                "Informe o horário inicial e o horário limite em conjunto, ou deixe ambos vazios para liberar 24h.",
+            )
+        elif inicio and fim and inicio == fim:
+            self.add_error('horario_fim', "O horário limite deve ser diferente do horário inicial.")
+        return cleaned
 
 
 # GESTÃO DE USUÁRIOS E EQUIPE (UC01)

@@ -3,7 +3,7 @@ from datetime import date
 from django.core.management.base import BaseCommand
 from siga_core.models import (
     Empresa, Usuario, Funcionario, Terceirizado,
-    ClasseAtivo, RegraOperacionalMobile, TipoOperador
+    ClasseAtivo, RegraOperacionalMobile, TipoOperador, CATALOGO_INICIAL_ATIVOS
 )
 
 
@@ -32,18 +32,14 @@ class Command(BaseCommand):
             su.save()
             self.stdout.write(self.style.SUCCESS(f"[OK] Superusuário '{su.username}' vinculado à {empresa.razao_social}"))
 
-        # 2. Catálogo de Ativos (Mesa Bistrô e Gradil)
-        ativos_iniciais = [
-            {"nome": "Mesa Bistrô", "codigo": "mesa_bistro", "categoria": "Mobiliário"},
-            {"nome": "Gradil", "codigo": "gradil", "categoria": "Estruturas e Segurança"},
-        ]
-        for item in ativos_iniciais:
+        # 2. Catálogo de Ativos (Web + classes do modelo mobile)
+        for nome, codigo, categoria in CATALOGO_INICIAL_ATIVOS:
             obj, created = ClasseAtivo.objects.get_or_create(
                 empresa=empresa,
-                nome_classe=item["nome"],
+                nome_classe=nome,
                 defaults={
-                    "codigo_yolo": item["codigo"],
-                    "categoria": item["categoria"]
+                    "codigo_yolo": codigo,
+                    "categoria": categoria,
                 }
             )
             status_txt = "criado" if created else "já existia"

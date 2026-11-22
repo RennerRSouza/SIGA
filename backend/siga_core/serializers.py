@@ -1,22 +1,28 @@
+import base64
+import binascii
+import uuid
 from decimal import Decimal
+from django.core.files.base import ContentFile
+from django.utils import timezone
 from rest_framework import serializers
 from .models import (
     Inventario, ItemInventario, ClasseAtivo,
-    RegraOperacionalMobile, TipoOperador
+    RegraOperacionalMobile
 )
 
 
 class ItemInventarioSyncSerializer(serializers.ModelSerializer):
-    # Aceita o código YOLO (ex: 'mesa_bistro' ou 'gradil') ou o ID da classe
+    # Aceita o código YOLO (ex: 'mesa_bistro', 'gradil', 'Black-Fold-Table') ou o nome da classe
     classe_codigo = serializers.CharField(write_only=True)
     id = serializers.UUIDField(required=False)
+    foto_base64 = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
     class Meta:
         model = ItemInventario
         fields = [
             'id', 'classe_codigo', 'qtd_detectada_ia',
             'qtd_confirmada_humano', 'justificativa',
-            'detections_json', 'foto'
+            'detections_json', 'foto', 'foto_base64'
         ]
 
 
@@ -43,15 +49,24 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Usuário não está vinculado a nenhuma Empresa.")
 
         # Busca a regra operacional para o perfil do operador (Funcionário vs. Terceirizado)
-        tipo_alvo = usuario.tipo_operador if usuario.tipo_operador in [TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO] else TipoOperador.FUNCIONARIO
-        regra = RegraOperacionalMobile.objects.filter(
-            empresa=empresa,
-            tipo_operador_alvo=tipo_alvo
-        ).first()
+        regra = RegraOperacionalMobile.para_usuario(usuario)
+
+        if regra and regra.horario_inicio and regra.horario_fim:
+            dt_coleta = attrs.get('data_hora_inicio')
+            if dt_coleta:
+                hora_coleta = timezone.localtime(dt_coleta).time()
+                if not regra.horario_permitido(hora_coleta):
+                    raise serializers.ValidationError({
+                        "horario_operacional": (
+                            f"Contagem realizada às {hora_coleta:%H:%M} fora do horário permitido "
+                            f"({regra.janela_horario_formatada}) para {usuario.get_tipo_operador_display()}."
+                        )
+                    })
 
         tolerancia_ia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
         limite_edicao = regra.limite_edicao_manual_pct if regra else Decimal('20.0')
         exige_justificativa = regra.exige_justificativa if regra else True
+        bloquear_excesso = regra.bloquear_excesso_edicao if regra else False
 
         # Valida item a item do lote
         itens_data = attrs.get('itens', [])
@@ -59,22 +74,35 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("O lote de inventário deve conter ao menos um item.")
 
         for item in itens_data:
-            codigo = item.get('classe_codigo')
+            codigo_raw = (item.get('classe_codigo') or '').strip()
+            codigo_norm = codigo_raw.lower().replace('-', '_').replace(' ', '_')
             # Valida se a classe pertence ao catálogo da Empresa
-            classe_ativo = ClasseAtivo.objects.filter(
-                empresa=empresa,
-                codigo_yolo__iexact=codigo
-            ).first() or ClasseAtivo.objects.filter(
-                empresa=empresa,
-                nome_classe__iexact=codigo
-            ).first()
+            classe_ativo = (
+                ClasseAtivo.objects.filter(empresa=empresa, codigo_yolo__iexact=codigo_norm).first()
+                or ClasseAtivo.objects.filter(empresa=empresa, codigo_yolo__iexact=codigo_raw).first()
+                or ClasseAtivo.objects.filter(empresa=empresa, nome_classe__iexact=codigo_raw).first()
+            )
 
             if not classe_ativo:
                 raise serializers.ValidationError(
-                    f"Classe de ativo '{codigo}' não encontrada no catálogo da empresa {empresa.razao_social}."
+                    f"Classe de ativo '{codigo_raw}' não encontrada no catálogo da empresa {empresa.razao_social}."
                 )
 
             item['classe_ativo_instancia'] = classe_ativo
+
+            # Decodifica foto em base64 enviada pelo app mobile, quando presente
+            foto_b64 = (item.get('foto_base64') or '').strip()
+            if foto_b64:
+                if ',' in foto_b64 and foto_b64.startswith('data:'):
+                    foto_b64 = foto_b64.split(',', 1)[1]
+                try:
+                    decoded = base64.b64decode(foto_b64, validate=True)
+                    item['foto_arquivo'] = ContentFile(
+                        decoded,
+                        name=f"contagem_{uuid.uuid4().hex[:12]}.jpg",
+                    )
+                except (binascii.Error, ValueError):
+                    raise serializers.ValidationError({"foto_base64": "Imagem base64 inválida."})
 
             # Cálculo de divergência da IA vs. Operador Humano
             ia = item.get('qtd_detectada_ia', 0)
@@ -93,8 +121,8 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
                     )
                 })
 
-            # 2. Checagem de limite operacional do perfil (bloqueio por extrapolar margem)
-            if divergencia_pct > limite_edicao:
+            # 2. Checagem opcional de trava ao exceder limite operacional do perfil
+            if bloquear_excesso and divergencia_pct > limite_edicao:
                 raise serializers.ValidationError({
                     "limite_operacional": (
                         f"A alteração manual de {divergencia_pct:.1f}% em '{classe_ativo.nome_classe}' "

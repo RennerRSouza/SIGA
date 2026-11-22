@@ -23,6 +23,11 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE contagens ADD COLUMN latitude REAL;`,
   `ALTER TABLE contagens ADD COLUMN longitude REAL;`,
   `ALTER TABLE contagens ADD COLUMN endereco TEXT;`,
+  // Versão 7: Configuração dinâmica do servidor e credenciais para apresentação
+  `CREATE TABLE IF NOT EXISTS app_config (
+     chave TEXT PRIMARY KEY,
+     valor TEXT NOT NULL
+   );`,
 ];
 
 export const db = open({name: 'contador.db'});

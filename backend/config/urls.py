@@ -13,6 +13,7 @@ from siga_core.views import (
     LoginMobileAPIView,
     SincronizacaoAPIView,
     CatalogoAtivosAPIView,
+    RegraOperacionalMobileAPIView,
 
     # Auth & Dashboard
     SigaLoginView,
@@ -22,6 +23,7 @@ from siga_core.views import (
     # Inventários & Auditoria (UC04)
     InventarioListView,
     AuditoriaInventarioView,
+    InventarioResumoStatusView,
 
     # Catálogo de Ativos (UC03)
     ClasseAtivoListView,
@@ -55,6 +57,7 @@ urlpatterns = [
 
     # 2. Inventários e Auditoria (UC04)
     path('inventarios/', InventarioListView.as_view(), name='inventario_list'),
+    path('inventarios/status-json/', InventarioResumoStatusView.as_view(), name='inventario_status_json'),
     path('inventarios/<uuid:inventario_id>/', AuditoriaInventarioView.as_view(), name='inventario_auditar'),
 
     # 3. Catálogo de Ativos (UC03)
@@ -89,6 +92,7 @@ urlpatterns = [
     path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
     path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
     path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
+    path('api/regras/', RegraOperacionalMobileAPIView.as_view(), name='api_regras'),
 
     # 11. Pilares Extras: Vitrine Pública RFQ, Triagem, Notificações & Webhook WhatsApp
     path('portal/<slug:subdominio>/', PortalVitrinePublicaView.as_view(), name='portal_vitrine'),

@@ -10,7 +10,9 @@ import {
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
+import { formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
 import { DetectionOverlay } from '../components/DetectionOverlay';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
@@ -31,19 +33,51 @@ export function ResultScreen({ route, navigation }: Props) {
     setJustificativa,
     divergenciaPercentual,
     exigeJustificativa,
+    excedeLimiteManual,
+    foraDoHorario,
+    regra,
   } = useContagemFlow(imageUri);
 
   const onSalvar = async () => {
+    if (foraDoHorario) {
+      Alert.alert(
+        'Fora do Horário Permitido',
+        `A regra operacional vigente permite registros apenas no horário: ${formatarJanelaHorario(regra)}.`,
+      );
+      return;
+    }
+
+    if (excedeLimiteManual) {
+      Alert.alert(
+        'Limite de Edição Excedido',
+        `O ajuste manual foi de ${divergenciaPercentual.toFixed(1)}%, ultrapassando o limite máximo de ${regra.limiteEdicaoManualPct}% com trava ativa.`,
+      );
+      return;
+    }
+
     if (exigeJustificativa && !justificativa.trim()) {
       Alert.alert(
         'Justificativa Obrigatória',
-        `O ajuste manual foi de ${divergenciaPercentual.toFixed(1)}%, excedendo a margem para auditoria de 10%. Por favor, descreva o motivo da alteração antes de salvar.`,
+        `O ajuste manual foi de ${divergenciaPercentual.toFixed(1)}%, excedendo a margem para auditoria de ${regra.toleranciaErroIaPct}%. Por favor, descreva o motivo da alteração antes de salvar.`,
       );
       return;
     }
 
     try {
       await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco);
+      const syncRes = container.repo.ultimoResultadoSync;
+      if (syncRes && !syncRes.sucesso) {
+        const detalhe =
+          syncRes.statusCode === 403 && syncRes.status === 'PENDENTE'
+            ? 'Este dispositivo está PENDENTE de homologação. Aprove em /dispositivos/ no Web Admin e toque em "Sincronizar Pendentes" no Histórico.'
+            : syncRes.mensagem || 'Servidor indisponível no momento.';
+        Alert.alert(
+          'Salvo localmente (Pendente)',
+          detalhe,
+          [{ text: 'Ir para o Histórico', onPress: () => navigation.replace('Historico') }],
+        );
+        return;
+      }
       navigation.replace('Historico');
     } catch (e) {
       Alert.alert('Não foi possível salvar', String(e));
@@ -91,23 +125,39 @@ export function ResultScreen({ route, navigation }: Props) {
           <PrimaryButton label="+" onPress={() => ajustar(1)} variant="ghost" />
         </View>
 
+        {/* Bloco de Horário Operacional */}
+        {foraDoHorario && (
+          <View style={[styles.cardAlerta, styles.bordaPerigo]}>
+            <Text style={[styles.tituloAlerta, { color: theme.colors.danger }]}>
+              Fora do horário operacional permitido
+            </Text>
+            <Text style={styles.subtituloAlerta}>
+              Janela vigente (Regra v{regra.versao}): {formatarJanelaHorario(regra)}
+            </Text>
+          </View>
+        )}
+
         {/* Bloco de Divergência e Justificativa */}
         {houveAlteracao && (
           <View
             style={[
               styles.cardAlerta,
-              exigeJustificativa ? styles.bordaPerigo : styles.bordaAviso,
+              exigeJustificativa || excedeLimiteManual ? styles.bordaPerigo : styles.bordaAviso,
             ]}>
             <Text
               style={[
                 styles.tituloAlerta,
-                { color: exigeJustificativa ? theme.colors.danger : theme.colors.text },
+                { color: exigeJustificativa || excedeLimiteManual ? theme.colors.danger : theme.colors.text },
               ]}>
               Ajuste manual: {divergenciaPercentual.toFixed(1)}%
-              {exigeJustificativa ? ' (Excede margem para auditoria de 10%)' : ''}
+              {excedeLimiteManual
+                ? ` (Excede limite máximo de ${regra.limiteEdicaoManualPct}% — envio bloqueado)`
+                : exigeJustificativa
+                  ? ` (Excede margem para auditoria de ${regra.toleranciaErroIaPct}%)`
+                  : ''}
             </Text>
 
-            {exigeJustificativa && (
+            {exigeJustificativa && !excedeLimiteManual && (
               <Text style={styles.subtituloAlerta}>
                 * O SIGA Web Admin exige uma justificativa para auditoria desta contagem.
               </Text>

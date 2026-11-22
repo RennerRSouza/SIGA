@@ -77,12 +77,56 @@ class RegraOperacionalMobile(models.Model):
         help_text="Margem percentual de ajuste manual da contagem antes de exigir auditoria/justificativa (padrão 10%)"
     )
     exige_justificativa = models.BooleanField(default=True)
+    bloquear_excesso_edicao = models.BooleanField(
+        default=False,
+        help_text="Se ativado, trava o envio quando o ajuste manual ultrapassar o limite máximo"
+    )
     horario_inicio = models.TimeField(null=True, blank=True)
     horario_fim = models.TimeField(null=True, blank=True)
     versao = models.PositiveIntegerField(default=1)
 
     class Meta:
         unique_together = ('empresa', 'tipo_operador_alvo')
+
+    @classmethod
+    def para_usuario(cls, usuario):
+        empresa = getattr(usuario, 'empresa', None)
+        if not empresa:
+            return None
+        tipo_alvo = (
+            usuario.tipo_operador
+            if getattr(usuario, 'tipo_operador', None) in (TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO)
+            else TipoOperador.FUNCIONARIO
+        )
+        return cls.objects.filter(empresa=empresa, tipo_operador_alvo=tipo_alvo).first()
+
+    def horario_permitido(self, hora_local) -> bool:
+        if not self.horario_inicio or not self.horario_fim:
+            return True
+        if self.horario_inicio <= self.horario_fim:
+            return self.horario_inicio <= hora_local <= self.horario_fim
+        return hora_local >= self.horario_inicio or hora_local <= self.horario_fim
+
+    @property
+    def janela_horario_formatada(self) -> str:
+        if not self.horario_inicio or not self.horario_fim:
+            return "Sem restrição (24h)"
+        faixa = f"{self.horario_inicio:%H:%M} às {self.horario_fim:%H:%M}"
+        if self.horario_inicio > self.horario_fim:
+            return f"{faixa} (turno noturno)"
+        return faixa
+
+    def to_mobile_dict(self) -> dict:
+        return {
+            "tipo_operador_alvo": self.tipo_operador_alvo,
+            "tolerancia_erro_ia_pct": float(self.tolerancia_erro_ia_pct),
+            "limite_edicao_manual_pct": float(self.limite_edicao_manual_pct),
+            "exige_justificativa": bool(self.exige_justificativa),
+            "bloquear_excesso_edicao": bool(self.bloquear_excesso_edicao),
+            "horario_inicio": self.horario_inicio.strftime("%H:%M") if self.horario_inicio else None,
+            "horario_fim": self.horario_fim.strftime("%H:%M") if self.horario_fim else None,
+            "versao": int(self.versao),
+        }
 
     def __str__(self):
         return f"Regra {self.tipo_operador_alvo} - {self.empresa.razao_social}"
@@ -148,6 +192,15 @@ class ClasseAtivo(models.Model):
         return f"{self.nome_classe} ({self.empresa.razao_social})"
 
 
+CATALOGO_INICIAL_ATIVOS = (
+    ("Mesa Bistrô", "mesa_bistro", "Mobiliário"),
+    ("Gradil", "gradil", "Estruturas e Segurança"),
+    ("Mesa Dobrável Preta", "black_fold_table", "Mobiliário"),
+    ("Mesa Dobrável Marrom", "brown_fold_table", "Mobiliário"),
+    ("Mesa Dobrável (Junta IA)", "table_joint", "Mobiliário"),
+)
+
+
 
 # INVENTÁRIO, ITENS E AUDITORIA
 class Inventario(models.Model):
@@ -169,6 +222,12 @@ class Inventario(models.Model):
     )
     lat_long = models.CharField(max_length=100, blank=True)
     criado_em = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def tolerancia_aplicada(self) -> Decimal:
+        if self.regra_operacional:
+            return self.regra_operacional.tolerancia_erro_ia_pct
+        return Decimal('10.0')
 
     def __str__(self):
         return f"Inventário {str(self.id)[:8]} - {self.usuario.username} ({self.status_auditoria})"

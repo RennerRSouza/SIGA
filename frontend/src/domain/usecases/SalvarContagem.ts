@@ -19,7 +19,11 @@ export class SalvarContagem {
     latitude?: number | null;
     longitude?: number | null;
     endereco?: string | null;
-  }): Promise<void> {
+  }): Promise<Contagem> {
+    if (params.totalConfirmado < 0) {
+      throw new Error('O total confirmado não pode ser negativo.');
+    }
+
     const contagem: Contagem = {
       id: this.gerarId(),
       imageUri: params.imageUri,
@@ -36,7 +40,8 @@ export class SalvarContagem {
       longitude: params.longitude ?? null,
       endereco: params.endereco ?? null,
     };
-    
+
     await this.repo.salvar(contagem);
+    return contagem;
   }
 }

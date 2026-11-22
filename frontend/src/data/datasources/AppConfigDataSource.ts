@@ -1,0 +1,206 @@
+import {Platform} from 'react-native';
+import {db} from '../../core/database/database';
+
+export interface AppServerConfig {
+  serverUrl: string;
+  username: string;
+  password: string;
+  deviceUuid: string;
+  deviceModel: string;
+}
+
+export interface RegraOperacionalLocal {
+  tipoOperadorAlvo: string;
+  toleranciaErroIaPct: number;
+  limiteEdicaoManualPct: number;
+  exigeJustificativa: boolean;
+  bloquearExcessoEdicao: boolean;
+  horarioInicio: string | null;
+  horarioFim: string | null;
+  versao: number;
+}
+
+export const DEFAULT_REGRA_OPERACIONAL: RegraOperacionalLocal = {
+  tipoOperadorAlvo: 'FUNCIONARIO',
+  toleranciaErroIaPct: 10.0,
+  limiteEdicaoManualPct: 20.0,
+  exigeJustificativa: true,
+  bloquearExcessoEdicao: false,
+  horarioInicio: null,
+  horarioFim: null,
+  versao: 1,
+};
+
+function parseHoraParaMinutos(hhmm: string | null | undefined): number | null {
+  if (!hhmm || typeof hhmm !== 'string') {
+    return null;
+  }
+  const m = hhmm.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) {
+    return null;
+  }
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
+export function estaDentroHorarioPermitido(
+  regra: RegraOperacionalLocal,
+  agora: Date = new Date(),
+): boolean {
+  const minInicio = parseHoraParaMinutos(regra.horarioInicio);
+  const minFim = parseHoraParaMinutos(regra.horarioFim);
+  if (minInicio === null || minFim === null) {
+    return true;
+  }
+  const minAtual = agora.getHours() * 60 + agora.getMinutes();
+  if (minInicio <= minFim) {
+    return minAtual >= minInicio && minAtual <= minFim;
+  }
+  return minAtual >= minInicio || minAtual <= minFim;
+}
+
+export function formatarJanelaHorario(regra: RegraOperacionalLocal): string {
+  const minInicio = parseHoraParaMinutos(regra.horarioInicio);
+  const minFim = parseHoraParaMinutos(regra.horarioFim);
+  if (minInicio === null || minFim === null) {
+    return 'Sem restrição (24h)';
+  }
+  const iniStr = regra.horarioInicio!.trim().slice(0, 5);
+  const fimStr = regra.horarioFim!.trim().slice(0, 5);
+  return minInicio > minFim ? `${iniStr} às ${fimStr} (turno noturno)` : `${iniStr} às ${fimStr}`;
+}
+
+export const DEFAULT_SERVER_CONFIG: Omit<AppServerConfig, 'deviceUuid'> = {
+  serverUrl: 'http://192.168.1.78:8000',
+  username: 'funcionario1',
+  password: 'senha123',
+  deviceModel: Platform.OS === 'ios' ? 'iPhone SIGA' : 'Smartphone Android',
+};
+
+function normalizarUrl(url: string): string {
+  const limpa = url.trim().replace(/\/+$/, '');
+  if (!limpa) {
+    return DEFAULT_SERVER_CONFIG.serverUrl;
+  }
+  if (!/^https?:\/\//i.test(limpa)) {
+    return `http://${limpa}`;
+  }
+  return limpa;
+}
+
+function gerarDeviceUuid(): string {
+  const prefixo = Platform.OS === 'ios' ? 'IOS' : 'ANDROID';
+  let hex = '';
+  for (let i = 0; i < 8; i++) {
+    hex += Math.floor(Math.random() * 16).toString(16).toUpperCase();
+  }
+  return `${prefixo}-${hex}`;
+}
+
+export class AppConfigDataSource {
+  private cachedDeviceUuid: string | null = null;
+  private cachedRegra: RegraOperacionalLocal | null = null;
+
+  private async upsert(chave: string, valor: string): Promise<void> {
+    await db.execute(
+      'INSERT OR REPLACE INTO app_config (chave, valor) VALUES (?, ?)',
+      [chave, valor],
+    );
+  }
+
+  async carregarConfig(): Promise<AppServerConfig> {
+    const mapa: Record<string, string> = {};
+    try {
+      const res: any = await db.execute('SELECT chave, valor FROM app_config');
+      const rows: Array<{chave?: string; valor?: string}> = Array.isArray(res.rows)
+        ? res.rows
+        : res.rows?._array ?? [];
+      for (const row of rows) {
+        if (row.chave && typeof row.valor === 'string') {
+          mapa[row.chave] = row.valor;
+        }
+      }
+    } catch {
+      // Fallback silencioso quando o banco ainda não foi inicializado em testes
+    }
+
+    let deviceUuid = mapa.device_uuid || this.cachedDeviceUuid;
+    if (!deviceUuid) {
+      deviceUuid = gerarDeviceUuid();
+      this.cachedDeviceUuid = deviceUuid;
+      try {
+        await this.upsert('device_uuid', deviceUuid);
+      } catch {
+        // Ignora erro de persistência em ambiente de mock
+      }
+    } else {
+      this.cachedDeviceUuid = deviceUuid;
+    }
+
+    return {
+      serverUrl: mapa.server_url || DEFAULT_SERVER_CONFIG.serverUrl,
+      username: mapa.username || DEFAULT_SERVER_CONFIG.username,
+      password: mapa.password || DEFAULT_SERVER_CONFIG.password,
+      deviceUuid,
+      deviceModel: mapa.device_model || DEFAULT_SERVER_CONFIG.deviceModel,
+    };
+  }
+
+  async salvarConfig(partial: Partial<Omit<AppServerConfig, 'deviceUuid'>>): Promise<AppServerConfig> {
+    if (partial.serverUrl !== undefined) {
+      await this.upsert('server_url', normalizarUrl(partial.serverUrl));
+    }
+    if (partial.username !== undefined) {
+      await this.upsert('username', partial.username.trim());
+    }
+    if (partial.password !== undefined) {
+      await this.upsert('password', partial.password);
+    }
+    if (partial.deviceModel !== undefined) {
+      await this.upsert('device_model', partial.deviceModel.trim() || DEFAULT_SERVER_CONFIG.deviceModel);
+    }
+    return this.carregarConfig();
+  }
+
+  async carregarRegraOperacional(): Promise<RegraOperacionalLocal> {
+    try {
+      const res: any = await db.execute(
+        'SELECT valor FROM app_config WHERE chave = ?',
+        ['regra_operacional_json'],
+      );
+      const rows: Array<{valor?: string}> = Array.isArray(res.rows)
+        ? res.rows
+        : res.rows?._array ?? [];
+      if (rows[0]?.valor) {
+        const parsed = JSON.parse(rows[0].valor);
+        const regra: RegraOperacionalLocal = {
+          ...DEFAULT_REGRA_OPERACIONAL,
+          ...parsed,
+        };
+        this.cachedRegra = regra;
+        return regra;
+      }
+    } catch {
+      // Fallback para memória ou padrão quando banco não está disponível em mocks
+    }
+    return this.cachedRegra ?? {...DEFAULT_REGRA_OPERACIONAL};
+  }
+
+  async salvarRegraOperacional(regra: RegraOperacionalLocal): Promise<RegraOperacionalLocal> {
+    const normalizada: RegraOperacionalLocal = {
+      ...DEFAULT_REGRA_OPERACIONAL,
+      ...regra,
+    };
+    this.cachedRegra = normalizada;
+    try {
+      await this.upsert('regra_operacional_json', JSON.stringify(normalizada));
+    } catch {
+      // Ignora erro de persistência em ambiente de mock
+    }
+    return normalizada;
+  }
+}

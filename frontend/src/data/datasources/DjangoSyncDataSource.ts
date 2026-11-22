@@ -1,11 +1,61 @@
 /* eslint-disable no-bitwise */
+import ImageResizer from '@bam.tech/react-native-image-resizer';
+import RNFS from 'react-native-fs';
 import {Contagem} from '../../domain/entities/Contagem';
+import {
+  AppConfigDataSource,
+  AppServerConfig,
+  DEFAULT_SERVER_CONFIG,
+  RegraOperacionalLocal,
+} from './AppConfigDataSource';
 
-// No Emulador Android: 10.0.2.2 aponta para o localhost do seu computador.
-// No iOS Simulator ou Web: use 127.0.0.1. Em aparelho físico: use o IP da sua rede local (ex: 192.168.x.x).
-const DEFAULT_API_URL = 'http://10.0.2.2:8000';
+export interface SyncResult {
+  sucesso: boolean;
+  statusCode?: number;
+  status?: string;
+  mensagem?: string;
+  regraOperacional?: RegraOperacionalLocal;
+  dentroHorarioPermitido?: boolean;
+}
 
-// Função utilitária para codificar Basic Auth sem depender de libs externas
+export function parseRegraOperacional(raw: any): RegraOperacionalLocal | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  if (
+    raw.tolerancia_erro_ia_pct === undefined &&
+    raw.limite_edicao_manual_pct === undefined &&
+    raw.tipo_operador_alvo === undefined
+  ) {
+    return null;
+  }
+  const tolerancia = Number(raw.tolerancia_erro_ia_pct);
+  const limite = Number(raw.limite_edicao_manual_pct);
+  const versao = Number(raw.versao);
+  const normHora = (v: any): string | null =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, 5) : null;
+
+  return {
+    tipoOperadorAlvo:
+      typeof raw.tipo_operador_alvo === 'string' ? raw.tipo_operador_alvo : 'FUNCIONARIO',
+    toleranciaErroIaPct: Number.isFinite(tolerancia) ? tolerancia : 10.0,
+    limiteEdicaoManualPct: Number.isFinite(limite) ? limite : 20.0,
+    exigeJustificativa: raw.exige_justificativa !== false,
+    bloquearExcessoEdicao: Boolean(raw.bloquear_excesso_edicao),
+    horarioInicio: normHora(raw.horario_inicio),
+    horarioFim: normHora(raw.horario_fim),
+    versao: Number.isFinite(versao) && versao > 0 ? versao : 1,
+  };
+}
+
+export interface ItemSyncPayload {
+  classe_codigo: string;
+  qtd_detectada_ia: number;
+  qtd_confirmada_humano: number;
+  justificativa: string;
+  foto_base64?: string;
+}
+
 function toBase64(str: string): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
   let output = '';
@@ -29,84 +79,303 @@ function toBase64(str: string): string {
   return output;
 }
 
+export function montarItensPayload(c: Contagem): ItemSyncPayload[] {
+  const entries = Object.entries(c.porClasse);
+  if (entries.length === 0) {
+    return [
+      {
+        classe_codigo: 'mesa_bistro',
+        qtd_detectada_ia: c.totalDetectado,
+        qtd_confirmada_humano: c.totalConfirmado,
+        justificativa: c.justificativa || '',
+      },
+    ];
+  }
+
+  if (entries.length === 1) {
+    const [codigo, qtd] = entries[0];
+    return [
+      {
+        classe_codigo: codigo,
+        qtd_detectada_ia: qtd,
+        qtd_confirmada_humano: c.totalConfirmado,
+        justificativa: c.justificativa || '',
+      },
+    ];
+  }
+
+  if (c.totalConfirmado === c.totalDetectado) {
+    return entries.map(([codigo, qtd]) => ({
+      classe_codigo: codigo,
+      qtd_detectada_ia: qtd,
+      qtd_confirmada_humano: qtd,
+      justificativa: c.justificativa || '',
+    }));
+  }
+
+  const somaIA = entries.reduce((acc, [, qtd]) => acc + qtd, 0);
+  if (somaIA <= 0) {
+    return entries.map(([codigo, qtd], idx) => ({
+      classe_codigo: codigo,
+      qtd_detectada_ia: qtd,
+      qtd_confirmada_humano: idx === 0 ? c.totalConfirmado : 0,
+      justificativa: c.justificativa || '',
+    }));
+  }
+
+  const itens: ItemSyncPayload[] = entries.map(([codigo, qtd]) => ({
+    classe_codigo: codigo,
+    qtd_detectada_ia: qtd,
+    qtd_confirmada_humano: Math.max(0, Math.round((qtd / somaIA) * c.totalConfirmado)),
+    justificativa: c.justificativa || '',
+  }));
+
+  const somaAtual = itens.reduce((acc, it) => acc + it.qtd_confirmada_humano, 0);
+  const diff = c.totalConfirmado - somaAtual;
+  if (diff !== 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < itens.length; i++) {
+      if (itens[i].qtd_detectada_ia > itens[bestIdx].qtd_detectada_ia) {
+        bestIdx = i;
+      }
+    }
+    const ajustado = itens[bestIdx].qtd_confirmada_humano + diff;
+    if (ajustado >= 0) {
+      itens[bestIdx].qtd_confirmada_humano = ajustado;
+    } else {
+      let restante = -diff;
+      for (const it of itens) {
+        const tirar = Math.min(it.qtd_confirmada_humano, restante);
+        it.qtd_confirmada_humano -= tirar;
+        restante -= tirar;
+      }
+    }
+  }
+
+  return itens;
+}
+
+async function lerFotoBase64(imageUri: string): Promise<string | undefined> {
+  if (!imageUri) {
+    return undefined;
+  }
+  try {
+    const resized = await ImageResizer.createResizedImage(
+      imageUri,
+      1024,
+      1024,
+      'JPEG',
+      75,
+      0,
+      undefined,
+      false,
+      {mode: 'contain', onlyScaleDown: true},
+    );
+    try {
+      const targetPath = resized.path || resized.uri.replace('file://', '');
+      if (!targetPath) {
+        return undefined;
+      }
+      const b64 = await RNFS.readFile(targetPath, 'base64');
+      return b64 || undefined;
+    } finally {
+      if (resized.path) {
+        RNFS.unlink(resized.path).catch(() => undefined);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function lerJsonSeguro(response: Response): Promise<any> {
+  const text = await response.text();
+  if (!text) {
+    return {};
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {raw: text.slice(0, 200)};
+  }
+}
+
+async function fetchComTimeout(url: string, options: RequestInit, timeoutMs = 10000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {...options, signal: controller.signal});
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class DjangoSyncDataSource {
   constructor(
-    private readonly baseUrl: string = DEFAULT_API_URL,
-    private readonly usuario: string = 'funcionario1',
-    private readonly senha: string = 'senha123',
-    private readonly deviceUuid: string = 'device-android-test-01',
+    private readonly configDs?: AppConfigDataSource,
+    private readonly deviceUuidFallback: string = 'ANDROID-LOCAL-01',
   ) {}
 
-  async sincronizarContagem(c: Contagem): Promise<{sucesso: boolean; status?: string; mensagem?: string}> {
-    const url = `${this.baseUrl}/api/sincronizar/`;
+  private async obterConfig(): Promise<AppServerConfig> {
+    if (this.configDs) {
+      return this.configDs.carregarConfig();
+    }
+    return {
+      ...DEFAULT_SERVER_CONFIG,
+      deviceUuid: this.deviceUuidFallback,
+    };
+  }
 
-    // Converte os itens por classe detectados pelo YOLO para o schema do backend
-    const entries = Object.entries(c.porClasse);
-    const itens = entries.length > 0
-      ? entries.map(([codigo, qtd]) => ({
-          classe_codigo: codigo,
-          qtd_detectada_ia: qtd,
-          qtd_confirmada_humano: c.totalConfirmado,
-          justificativa: c.justificativa || '',
-        }))
-      : [
-          {
-            classe_codigo: 'mesa_bistro', // fallback default
-            qtd_detectada_ia: c.totalDetectado,
-            qtd_confirmada_humano: c.totalConfirmado,
-            justificativa: c.justificativa || '',
-          },
-        ];
+  async testarLogin(): Promise<SyncResult> {
+    const cfg = await this.obterConfig();
+    const url = `${cfg.serverUrl}/api/login/`;
+    try {
+      const response = await fetchComTimeout(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-UUID': cfg.deviceUuid,
+          'X-Device-Model': cfg.deviceModel,
+        },
+        body: JSON.stringify({
+          username: cfg.username,
+          password: cfg.password,
+        }),
+      });
+      const data = await lerJsonSeguro(response);
+
+      if (response.status === 200) {
+        const regra = parseRegraOperacional(data.regra_operacional);
+        if (regra) {
+          await this.configDs?.salvarRegraOperacional?.(regra);
+        }
+        return {
+          sucesso: true,
+          statusCode: 200,
+          status: data.dispositivo?.status_autorizacao || 'AUTORIZADO',
+          mensagem: data.message || 'Conectado ao servidor SIGA e dispositivo autorizado!',
+          regraOperacional: regra ?? undefined,
+          dentroHorarioPermitido: data.dentro_horario_permitido !== false,
+        };
+      }
+
+      return {
+        sucesso: false,
+        statusCode: response.status,
+        status: data.status_autorizacao,
+        mensagem: data.error || data.detail || `Erro HTTP ${response.status}`,
+      };
+    } catch (error) {
+      return {
+        sucesso: false,
+        mensagem: `Não foi possível alcançar ${cfg.serverUrl}: ${String(error)}`,
+      };
+    }
+  }
+
+  async sincronizarRegraOperacional(): Promise<RegraOperacionalLocal | null> {
+    const cfg = await this.obterConfig();
+    const url = `${cfg.serverUrl}/api/regras/`;
+    const authHeader = `Basic ${toBase64(`${cfg.username}:${cfg.password}`)}`;
+    try {
+      const response = await fetchComTimeout(url, {
+        method: 'GET',
+        headers: {
+          Authorization: authHeader,
+          'X-Device-UUID': cfg.deviceUuid,
+          'X-Device-Model': cfg.deviceModel,
+        },
+      });
+      if (response.status === 200) {
+        const data = await lerJsonSeguro(response);
+        const regra = parseRegraOperacional(data);
+        if (regra) {
+          await this.configDs?.salvarRegraOperacional?.(regra);
+          return regra;
+        }
+      }
+    } catch {
+      // Offline ou servidor inacessível: mantém regra salva localmente
+    }
+    return (await this.configDs?.carregarRegraOperacional?.()) ?? null;
+  }
+
+  async sincronizarContagem(c: Contagem): Promise<SyncResult> {
+    const cfg = await this.obterConfig();
+    const url = `${cfg.serverUrl}/api/sincronizar/`;
+
+    const itens = montarItensPayload(c);
+    const fotoB64 = await lerFotoBase64(c.imageUri);
+    if (fotoB64 && itens.length > 0) {
+      itens[0].foto_base64 = fotoB64;
+    }
 
     const dataHoraIso = new Date(c.criadoEm).toISOString();
+    const latLong =
+      c.latitude !== null &&
+      c.latitude !== undefined &&
+      c.longitude !== null &&
+      c.longitude !== undefined
+        ? `${c.latitude.toFixed(6)},${c.longitude.toFixed(6)}`
+        : '';
 
     const payload = {
       id: c.id,
       data_hora_inicio: dataHoraIso,
       data_hora_fim: dataHoraIso,
-      lat_long: '',
+      lat_long: latLong,
       itens,
     };
 
-    const authHeader = `Basic ${toBase64(`${this.usuario}:${this.senha}`)}`;
+    const authHeader = `Basic ${toBase64(`${cfg.username}:${cfg.password}`)}`;
 
     try {
-      const response = await fetch(url, {
+      const response = await fetchComTimeout(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': authHeader,
-          'X-Device-UUID': this.deviceUuid,
-          'X-Device-Model': 'Smartphone Android',
+          Authorization: authHeader,
+          'X-Device-UUID': cfg.deviceUuid,
+          'X-Device-Model': cfg.deviceModel,
         },
         body: JSON.stringify(payload),
       });
 
-      const responseJson = await response.json();
+      const responseJson = await lerJsonSeguro(response);
+      const regraAtualizada = parseRegraOperacional(responseJson?.regra_operacional);
+      if (regraAtualizada) {
+        await this.configDs?.salvarRegraOperacional?.(regraAtualizada);
+      }
 
       if (response.status === 201) {
         return {
           sucesso: true,
+          statusCode: 201,
           status: responseJson.status,
           mensagem: responseJson.message,
+          regraOperacional: regraAtualizada ?? undefined,
         };
       }
 
       if (response.status === 422) {
         return {
           sucesso: false,
-          mensagem: `Erro de Regra de Negócio (422): ${JSON.stringify(responseJson.detalhes || responseJson.error)}`,
+          statusCode: 422,
+          mensagem: `Regra operacional (422): ${JSON.stringify(responseJson.detalhes || responseJson.error)}`,
+          regraOperacional: regraAtualizada ?? undefined,
         };
       }
 
       return {
         sucesso: false,
-        mensagem: `Erro HTTP ${response.status}: ${JSON.stringify(responseJson)}`,
+        statusCode: response.status,
+        status: responseJson.status_autorizacao,
+        mensagem: responseJson.error || responseJson.detail || `Erro HTTP ${response.status}: ${JSON.stringify(responseJson)}`,
       };
     } catch (error) {
       return {
         sucesso: false,
-        mensagem: `Falha de conexão com servidor Django: ${String(error)}`,
+        mensagem: `Falha de conexão com ${cfg.serverUrl}: ${String(error)}`,
       };
     }
   }

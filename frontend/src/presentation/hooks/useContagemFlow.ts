@@ -1,5 +1,11 @@
 import {useCallback, useEffect, useState} from 'react';
 import {container} from '../../core/di/container';
+import {
+  DEFAULT_REGRA_OPERACIONAL,
+  RegraOperacionalLocal,
+  estaDentroHorarioPermitido,
+  formatarJanelaHorario,
+} from '../../data/datasources/AppConfigDataSource';
 import {ResultadoContagem} from '../../domain/usecases/ContarObjetos';
 
 type State =
@@ -12,6 +18,30 @@ export function useContagemFlow(imageUri: string) {
   const [confirmado, setConfirmado] = useState(0);
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
+  const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
+
+  useEffect(() => {
+    let ativo = true;
+    container.configDs
+      .carregarRegraOperacional()
+      .then(r => {
+        if (ativo) {
+          setRegra(r);
+        }
+      })
+      .catch(() => undefined);
+    container.syncApi
+      .sincronizarRegraOperacional()
+      .then(r => {
+        if (ativo && r) {
+          setRegra(r);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      ativo = false;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false; // evita setState após desmontar
@@ -33,19 +63,33 @@ export function useContagemFlow(imageUri: string) {
 
   const ajustar = useCallback((delta: number) => setConfirmado(v => Math.max(0, v + delta)), []);
 
-  // Cálculo da divergência percentual entre IA e operador
+  // Cálculo da divergência percentual entre IA e operador aplicando a regra sincronizada
   const totalIA = state.status === 'done' ? state.resultado.total : 0;
   const delta = Math.abs(confirmado - totalIA);
   const divergenciaPercentual = totalIA > 0 ? (delta / totalIA) * 100 : (confirmado > 0 ? 100 : 0);
-  const exigeJustificativa = divergenciaPercentual > 10.0;
+  const exigeJustificativa = regra.exigeJustificativa && divergenciaPercentual > regra.toleranciaErroIaPct;
+  const excedeLimiteManual = regra.bloquearExcessoEdicao && divergenciaPercentual > regra.limiteEdicaoManualPct;
+  const foraDoHorario = !estaDentroHorarioPermitido(regra);
 
   const salvar = useCallback(async (cameraPitch?: number | null, cameraRoll?: number | null, latitude?: number | null,
     longitude?: number | null, endereco?: string | null) => {
     if (state.status !== 'done') {
       return;
     }
+    if (!estaDentroHorarioPermitido(regra)) {
+      throw new Error(
+        `Contagem bloqueada fora do horário operacional permitido (${formatarJanelaHorario(regra)}).`,
+      );
+    }
+    if (excedeLimiteManual) {
+      throw new Error(
+        `O ajuste manual de ${divergenciaPercentual.toFixed(1)}% excede o limite máximo de ${regra.limiteEdicaoManualPct}% configurado para seu perfil.`,
+      );
+    }
     if (exigeJustificativa && !justificativa.trim()) {
-      throw new Error('O ajuste manual supera a margem para auditoria de 10%. Justificativa obrigatória.');
+      throw new Error(
+        `O ajuste manual supera a margem para auditoria de ${regra.toleranciaErroIaPct}%. Justificativa obrigatória.`,
+      );
     }
     setSaving(true);
     try {
@@ -63,7 +107,16 @@ export function useContagemFlow(imageUri: string) {
     } finally {
       setSaving(false);
     }
-  }, [state, imageUri, confirmado, justificativa, exigeJustificativa]);
+  }, [
+    state,
+    imageUri,
+    confirmado,
+    justificativa,
+    regra,
+    exigeJustificativa,
+    excedeLimiteManual,
+    divergenciaPercentual,
+  ]);
 
   return {
     state,
@@ -75,5 +128,8 @@ export function useContagemFlow(imageUri: string) {
     setJustificativa,
     divergenciaPercentual,
     exigeJustificativa,
+    excedeLimiteManual,
+    foraDoHorario,
+    regra,
   };
 }

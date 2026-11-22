@@ -17,23 +17,38 @@
     <!-- Regras para Funcionários -->
     <div class="col-lg-6">
       <div class="card shadow-sm border-0 h-100 border-top border-success border-4">
-        <div class="card-header bg-white py-3">
-          <h5 class="fw-bold mb-0 text-success">
-            <i class="bi bi-person-check"></i> Regra para Funcionários
-          </h5>
-          <small class="text-muted">Perfil de confiança interna com maior margem de flexibilidade</small>
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+          <div>
+            <h5 class="fw-bold mb-0 text-success">
+              <i class="bi bi-person-check"></i> Regra para Funcionários
+            </h5>
+            <small class="text-muted">Perfil de confiança interna com maior margem de flexibilidade</small>
+          </div>
+          <span class="badge bg-success bg-opacity-10 text-success border border-success-subtle">
+            v{{ form_func.instance.versao|default:1 }}
+          </span>
         </div>
         <div class="card-body p-4">
+          {% if form_func.non_field_errors %}
+            <div class="alert alert-danger py-2 small">{{ form_func.non_field_errors|striptags }}</div>
+          {% endif %}
+
           <div class="mb-3">
-            <label class="form-label fw-semibold">Margem para Auditoria (%)</label>
+            <label class="form-label fw-semibold" for="{{ form_func.tolerancia_erro_ia_pct.id_for_label }}">Margem para Auditoria (%)</label>
             {{ form_func.tolerancia_erro_ia_pct }}
+            {% if form_func.tolerancia_erro_ia_pct.errors %}
+              <div class="text-danger small mt-1">{{ form_func.tolerancia_erro_ia_pct.errors|striptags }}</div>
+            {% endif %}
             <div class="form-text">Padrão: 10.0%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
           </div>
 
           <div class="mb-3">
-            <label class="form-label fw-semibold">Limite Máximo de Edição Manual (%)</label>
+            <label class="form-label fw-semibold" for="{{ form_func.limite_edicao_manual_pct.id_for_label }}">Limite Máximo de Edição Manual (%)</label>
             {{ form_func.limite_edicao_manual_pct }}
-            <div class="form-text">Padrão sugerido: 20.0%. Variações maiores são bloqueadas no mobile.</div>
+            {% if form_func.limite_edicao_manual_pct.errors %}
+              <div class="text-danger small mt-1">{{ form_func.limite_edicao_manual_pct.errors|striptags }}</div>
+            {% endif %}
+            <div class="form-text">Padrão sugerido: 20.0%. Bloqueia o envio no mobile apenas se a trava estiver ativada abaixo.</div>
           </div>
 
           <div class="form-check form-switch mb-3">
@@ -43,15 +58,38 @@
             </label>
           </div>
 
+          <div class="form-check form-switch mb-3">
+            {{ form_func.bloquear_excesso_edicao }}
+            <label class="form-check-label fw-semibold" for="{{ form_func.bloquear_excesso_edicao.id_for_label }}">
+              Travar Envio se Exceder Limite Máximo de Edição Manual
+            </label>
+            <div class="form-text">Quando desativado, o envio continua permitido com justificativa obrigatória e vai para auditoria como Divergente.</div>
+          </div>
+
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="form-label fw-semibold mb-0">Janela de Horário Permitido</span>
+            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none btn-limpar-horario" data-prefix="func">
+              <i class="bi bi-clock-history"></i> Limpar horário (24h)
+            </button>
+          </div>
           <div class="row g-2">
             <div class="col-6">
-              <label class="form-label small text-muted">Horário Inicial</label>
+              <label class="form-label small text-muted" for="{{ form_func.horario_inicio.id_for_label }}">Horário Inicial</label>
               {{ form_func.horario_inicio }}
+              {% if form_func.horario_inicio.errors %}
+                <div class="text-danger small mt-1">{{ form_func.horario_inicio.errors|striptags }}</div>
+              {% endif %}
             </div>
             <div class="col-6">
-              <label class="form-label small text-muted">Horário Limite</label>
+              <label class="form-label small text-muted" for="{{ form_func.horario_fim.id_for_label }}">Horário Limite</label>
               {{ form_func.horario_fim }}
+              {% if form_func.horario_fim.errors %}
+                <div class="text-danger small mt-1">{{ form_func.horario_fim.errors|striptags }}</div>
+              {% endif %}
             </div>
+          </div>
+          <div class="form-text mt-1">
+            Deixe ambos vazios para liberar 24h. Aceita turno noturno (ex.: 22:00 às 06:00).
           </div>
         </div>
       </div>
@@ -60,23 +98,38 @@
     <!-- Regras para Terceirizados -->
     <div class="col-lg-6">
       <div class="card shadow-sm border-0 h-100 border-top border-warning border-4">
-        <div class="card-header bg-white py-3">
-          <h5 class="fw-bold mb-0 text-dark">
-            <i class="bi bi-shield-exclamation text-warning"></i> Regra para Terceirizados
-          </h5>
-          <small class="text-muted">Perfil com controle estrito e limite reduzido de alteração manual</small>
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+          <div>
+            <h5 class="fw-bold mb-0 text-dark">
+              <i class="bi bi-shield-exclamation text-warning"></i> Regra para Terceirizados
+            </h5>
+            <small class="text-muted">Perfil com controle estrito e limite reduzido de alteração manual</small>
+          </div>
+          <span class="badge bg-warning bg-opacity-25 text-dark border border-warning-subtle">
+            v{{ form_terc.instance.versao|default:1 }}
+          </span>
         </div>
         <div class="card-body p-4">
+          {% if form_terc.non_field_errors %}
+            <div class="alert alert-danger py-2 small">{{ form_terc.non_field_errors|striptags }}</div>
+          {% endif %}
+
           <div class="mb-3">
-            <label class="form-label fw-semibold">Margem para Auditoria (%)</label>
+            <label class="form-label fw-semibold" for="{{ form_terc.tolerancia_erro_ia_pct.id_for_label }}">Margem para Auditoria (%)</label>
             {{ form_terc.tolerancia_erro_ia_pct }}
+            {% if form_terc.tolerancia_erro_ia_pct.errors %}
+              <div class="text-danger small mt-1">{{ form_terc.tolerancia_erro_ia_pct.errors|striptags }}</div>
+            {% endif %}
             <div class="form-text">Padrão: 10.0%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
           </div>
 
           <div class="mb-3">
-            <label class="form-label fw-semibold">Limite Máximo de Edição Manual (%)</label>
+            <label class="form-label fw-semibold" for="{{ form_terc.limite_edicao_manual_pct.id_for_label }}">Limite Máximo de Edição Manual (%)</label>
             {{ form_terc.limite_edicao_manual_pct }}
-            <div class="form-text">Padrão sugerido: 5.0%. Terceirizados possuem margem restrita de ajuste.</div>
+            {% if form_terc.limite_edicao_manual_pct.errors %}
+              <div class="text-danger small mt-1">{{ form_terc.limite_edicao_manual_pct.errors|striptags }}</div>
+            {% endif %}
+            <div class="form-text">Padrão sugerido: 5.0%. Bloqueia o envio no mobile apenas se a trava estiver ativada abaixo.</div>
           </div>
 
           <div class="form-check form-switch mb-3">
@@ -86,15 +139,38 @@
             </label>
           </div>
 
+          <div class="form-check form-switch mb-3">
+            {{ form_terc.bloquear_excesso_edicao }}
+            <label class="form-check-label fw-semibold" for="{{ form_terc.bloquear_excesso_edicao.id_for_label }}">
+              Travar Envio se Exceder Limite Máximo de Edição Manual
+            </label>
+            <div class="form-text">Quando desativado, o envio continua permitido com justificativa obrigatória e vai para auditoria como Divergente.</div>
+          </div>
+
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="form-label fw-semibold mb-0">Janela de Horário Permitido</span>
+            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none btn-limpar-horario" data-prefix="terc">
+              <i class="bi bi-clock-history"></i> Limpar horário (24h)
+            </button>
+          </div>
           <div class="row g-2">
             <div class="col-6">
-              <label class="form-label small text-muted">Horário Inicial</label>
+              <label class="form-label small text-muted" for="{{ form_terc.horario_inicio.id_for_label }}">Horário Inicial</label>
               {{ form_terc.horario_inicio }}
+              {% if form_terc.horario_inicio.errors %}
+                <div class="text-danger small mt-1">{{ form_terc.horario_inicio.errors|striptags }}</div>
+              {% endif %}
             </div>
             <div class="col-6">
-              <label class="form-label small text-muted">Horário Limite</label>
+              <label class="form-label small text-muted" for="{{ form_terc.horario_fim.id_for_label }}">Horário Limite</label>
               {{ form_terc.horario_fim }}
+              {% if form_terc.horario_fim.errors %}
+                <div class="text-danger small mt-1">{{ form_terc.horario_fim.errors|striptags }}</div>
+              {% endif %}
             </div>
+          </div>
+          <div class="form-text mt-1">
+            Deixe ambos vazios para liberar 24h. Aceita turno noturno (ex.: 22:00 às 06:00).
           </div>
         </div>
       </div>
@@ -107,5 +183,19 @@
     </button>
   </div>
 </form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  document.querySelectorAll('.btn-limpar-horario').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const prefix = btn.getAttribute('data-prefix');
+      const ini = document.getElementById('id_' + prefix + '-horario_inicio');
+      const fim = document.getElementById('id_' + prefix + '-horario_fim');
+      if (ini) ini.value = '';
+      if (fim) fim.value = '';
+    });
+  });
+</script>
 {% endblock %}
 

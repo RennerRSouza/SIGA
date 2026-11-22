@@ -74,7 +74,7 @@
     <span class="fs-6 me-2 text-muted">Status atual:</span>
     {% if inventario.status_auditoria == 'DIVERGENTE' %}
       <span class="badge bg-danger fs-6 p-2">
-        <i class="bi bi-exclamation-triangle"></i> Divergente (> 10%)
+        <i class="bi bi-exclamation-triangle"></i> Divergente (&gt; {{ inventario.tolerancia_aplicada|floatformat:1 }}%)
       </span>
     {% elif inventario.status_auditoria == 'APROVADO' %}
       <span class="badge bg-success fs-6 p-2">
@@ -140,7 +140,7 @@
           </thead>
           <tbody>
             {% for item in itens %}
-              <tr {% if item.divergencia_percentual > 10.0 %}class="table-danger bg-opacity-25"{% endif %}>
+              <tr {% if item.divergencia_percentual > inventario.tolerancia_aplicada %}class="table-danger bg-opacity-25"{% endif %}>
                 <td class="ps-3 fw-bold">
                   {{ item.classe_ativo.nome_classe }}
                   {% if item.classe_ativo.categoria %}
@@ -154,7 +154,7 @@
                   {{ item.qtd_confirmada_humano }}
                 </td>
                 <td class="text-center">
-                  {% if item.divergencia_percentual > 10.0 %}
+                  {% if item.divergencia_percentual > inventario.tolerancia_aplicada %}
                     <span class="badge bg-danger fs-6">
                       <i class="bi bi-arrow-up-right"></i> {{ item.divergencia_percentual|floatformat:1 }}%
                     </span>

@@ -5,10 +5,21 @@ import {Contagem} from '../../domain/entities/Contagem';
 
 export function useHistorico() {
   const [items, setItems] = useState<Contagem[]>([]);
+
+  const recarregar = useCallback(async () => {
+    try {
+      const lista = await container.listarContagens.execute();
+      setItems(lista);
+    } catch {
+      setItems([]);
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      container.listarContagens.execute().then(setItems).catch(() => setItems([]));
-    }, []),
+      recarregar();
+    }, [recarregar]),
   );
-  return items;
+
+  return {items, recarregar};
 }

@@ -3,11 +3,12 @@ import uuid
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
-from django.contrib.auth import authenticate
+from django.contrib.auth import authenticate, logout as auth_logout
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
 from django.db.models import Case, When, Value, IntegerField
+from django.http import JsonResponse
 from django.utils import timezone
 from django.urls import reverse_lazy, reverse
 from django.views import View
@@ -26,7 +27,7 @@ from .forms import (
 from .models import (
     Inventario, ItemInventario, DispositivoMovel, LogAuditoria,
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
-    Funcionario, Terceirizado, TipoOperador,
+    Funcionario, Terceirizado, TipoOperador, CATALOGO_INICIAL_ATIVOS,
     ParametrosLocacao, SolicitacaoInteresse, ItemSolicitacaoInteresse,
     NotificacaoInterna, HistoricoEvento
 )
@@ -87,6 +88,52 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     return dispositivo, True
 
 
+def _verificar_dispositivo_header(request):
+    """Valida X-Device-UUID nas rotas da API Mobile; retorna (dispositivo, error_response)."""
+    device_uuid = request.headers.get('X-Device-UUID')
+    if not device_uuid:
+        return None, None
+    dispositivo, _ = registrar_e_verificar_dispositivo(
+        request.user,
+        device_uuid,
+        request.headers.get('X-Device-Model', 'Desconhecido'),
+    )
+    if not dispositivo:
+        return None, None
+    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
+        return dispositivo, Response(
+            {"error": "Dispositivo bloqueado pela administração."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
+        return dispositivo, Response(
+            {"error": "Novo dispositivo pendente de homologação pela administração."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return dispositivo, None
+
+
+def usuario_pode_acessar_web(usuario) -> bool:
+    """Apenas Gestores e Superusuários podem acessar o Painel Web Admin."""
+    return bool(
+        usuario
+        and usuario.is_authenticated
+        and usuario.is_active
+        and getattr(usuario, 'status_ativo', True)
+        and (usuario.is_superuser or getattr(usuario, 'tipo_operador', None) == TipoOperador.GESTOR)
+    )
+
+
+class GestorRequiredMixin(LoginRequiredMixin):
+    """Restringe todas as views do Painel Web Admin a Gestores/Superusuários."""
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated and not usuario_pode_acessar_web(request.user):
+            auth_logout(request)
+            return redirect('login')
+        return super().dispatch(request, *args, **kwargs)
+
+
 # ==============================================================================
 # 1. ENDPOINTS DA API REST PARA O APP MOBILE (YOLO INVENTORY SYNC)
 # ==============================================================================
@@ -140,6 +187,9 @@ class LoginMobileAPIView(APIView):
                     status=status.HTTP_403_FORBIDDEN
                 )
 
+        regra = RegraOperacionalMobile.para_usuario(usuario)
+        hora_atual = timezone.localtime().time()
+
         return Response(
             {
                 "usuario": usuario.username,
@@ -152,6 +202,8 @@ class LoginMobileAPIView(APIView):
                     "data_registro": dispositivo.data_registro.isoformat() if dispositivo else None,
                     "ultima_atuacao": dispositivo.ultima_atuacao.isoformat() if dispositivo else None,
                 },
+                "regra_operacional": regra.to_mobile_dict() if regra else None,
+                "dentro_horario_permitido": regra.horario_permitido(hora_atual) if regra else True,
                 "message": "Login realizado e dispositivo verificado com sucesso."
             },
             status=status.HTTP_200_OK
@@ -174,30 +226,20 @@ class SincronizacaoAPIView(APIView):
             )
 
         # 1. Validação do Dispositivo via Header
-        device_uuid = request.headers.get('X-Device-UUID')
-        dispositivo = None
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
+        dispositivo, erro_disp = _verificar_dispositivo_header(request)
+        if erro_disp:
+            return erro_disp
 
-        # 2. Validação dos dados e regras operacionais (10% IA + Justificativa)
+        # 2. Validação dos dados e regras operacionais (IA + Justificativa + Horário)
         serializer = InventarioSyncSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
+            regra_atual = RegraOperacionalMobile.para_usuario(request.user)
             return Response(
-                {"error": "Violação de regra operacional", "detalhes": serializer.errors},
+                {
+                    "error": "Violação de regra operacional",
+                    "detalhes": serializer.errors,
+                    "regra_operacional": regra_atual.to_mobile_dict() if regra_atual else None,
+                },
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY
             )
 
@@ -228,18 +270,22 @@ class SincronizacaoAPIView(APIView):
             for item in itens_data:
                 classe_ativo = item['classe_ativo_instancia']
                 item_id = item.get('id') or uuid.uuid4()
+                foto_upload = item.get('foto_arquivo') or item.get('foto')
+
+                item_defaults = {
+                    'classe_ativo': classe_ativo,
+                    'qtd_detectada_ia': item.get('qtd_detectada_ia', 0),
+                    'qtd_confirmada_humano': item.get('qtd_confirmada_humano', 0),
+                    'justificativa': item.get('justificativa', ''),
+                    'detections_json': item.get('detections_json', []),
+                }
+                if foto_upload:
+                    item_defaults['foto'] = foto_upload
 
                 item_obj, _ = ItemInventario.objects.update_or_create(
                     id=item_id,
                     inventario=inventario,
-                    defaults={
-                        'classe_ativo': classe_ativo,
-                        'qtd_detectada_ia': item.get('qtd_detectada_ia', 0),
-                        'qtd_confirmada_humano': item.get('qtd_confirmada_humano', 0),
-                        'justificativa': item.get('justificativa', ''),
-                        'detections_json': item.get('detections_json', []),
-                        'foto': item.get('foto')
-                    }
+                    defaults=item_defaults,
                 )
 
                 tolerancia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
@@ -257,6 +303,7 @@ class SincronizacaoAPIView(APIView):
                 "id": str(inventario.id),
                 "status": inventario.status_auditoria,
                 "timestamp": timezone.now().isoformat(),
+                "regra_operacional": regra.to_mobile_dict() if regra else None,
                 "message": "Inventário sincronizado com sucesso."
             },
             status=status.HTTP_201_CREATED
@@ -275,26 +322,52 @@ class CatalogoAtivosAPIView(APIView):
         if not empresa:
             return Response([], status=status.HTTP_200_OK)
 
-        device_uuid = request.headers.get('X-Device-UUID')
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
+        _, erro_disp = _verificar_dispositivo_header(request)
+        if erro_disp:
+            return erro_disp
 
         ativos = empresa.classes_ativos.all().values('id', 'nome_classe', 'codigo_yolo', 'categoria')
         return Response(list(ativos), status=status.HTTP_200_OK)
+
+
+class RegraOperacionalMobileAPIView(APIView):
+    """
+    Endpoint para o App Mobile sincronizar a regra operacional vigente do usuário
+    (margem de auditoria, limite manual, trava e janela de horário).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _, erro_disp = _verificar_dispositivo_header(request)
+        if erro_disp:
+            return erro_disp
+
+        regra = RegraOperacionalMobile.para_usuario(request.user)
+        hora_atual = timezone.localtime().time()
+        if regra:
+            payload = regra.to_mobile_dict()
+            dentro_horario = regra.horario_permitido(hora_atual)
+        else:
+            tipo_alvo = (
+                request.user.tipo_operador
+                if request.user.tipo_operador in (TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO)
+                else TipoOperador.FUNCIONARIO
+            )
+            payload = {
+                "tipo_operador_alvo": tipo_alvo,
+                "tolerancia_erro_ia_pct": 10.0,
+                "limite_edicao_manual_pct": 20.0,
+                "exige_justificativa": True,
+                "bloquear_excesso_edicao": False,
+                "horario_inicio": None,
+                "horario_fim": None,
+                "versao": 1,
+            }
+            dentro_horario = True
+
+        payload["servidor_hora_local"] = hora_atual.strftime("%H:%M")
+        payload["dentro_horario_permitido"] = dentro_horario
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 # ==============================================================================
@@ -310,6 +383,11 @@ class SigaLoginView(auth_views.LoginView):
 
     def form_valid(self, form):
         usuario = form.get_user()
+        if not usuario_pode_acessar_web(usuario):
+            # Anti-enumeração: resposta idêntica à de credenciais inválidas e sem registrar dispositivo web
+            form.add_error(None, form.get_invalid_login_error())
+            return self.form_invalid(form)
+
         empresa = getattr(usuario, 'empresa', None)
 
         if empresa:
@@ -409,18 +487,13 @@ class CadastroEmpresaView(FormView):
                 versao=1,
             )
 
-            ClasseAtivo.objects.create(
-                empresa=empresa,
-                nome_classe="Mesa Bistrô",
-                codigo_yolo="mesa_bistro",
-                categoria="Mobiliário",
-            )
-            ClasseAtivo.objects.create(
-                empresa=empresa,
-                nome_classe="Gradil",
-                codigo_yolo="gradil",
-                categoria="Estruturas e Segurança",
-            )
+            for nome_classe, codigo_yolo, categoria in CATALOGO_INICIAL_ATIVOS:
+                ClasseAtivo.objects.create(
+                    empresa=empresa,
+                    nome_classe=nome_classe,
+                    codigo_yolo=codigo_yolo,
+                    categoria=categoria,
+                )
 
         messages.success(
             self.request,
@@ -432,7 +505,7 @@ class CadastroEmpresaView(FormView):
 # ==============================================================================
 # 3. DASHBOARD ANALÍTICO
 # ==============================================================================
-class DashboardView(LoginRequiredMixin, TemplateView):
+class DashboardView(GestorRequiredMixin, TemplateView):
     template_name = 'core/dashboard.html'
 
     def get_context_data(self, **kwargs):
@@ -459,6 +532,20 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         if total_inventarios > 0:
             conformidade_ia = ((total_inventarios - total_divergentes) / total_inventarios) * 100.0
 
+        ultimos_inventarios = list(
+            inventarios_qs.select_related('usuario', 'dispositivo').order_by('-data_hora_fim')[:5]
+        )
+        regra_func, _ = RegraOperacionalMobile.objects.get_or_create(
+            empresa=empresa,
+            tipo_operador_alvo=TipoOperador.FUNCIONARIO,
+            defaults={'limite_edicao_manual_pct': Decimal('20.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')},
+        )
+        regra_terc, _ = RegraOperacionalMobile.objects.get_or_create(
+            empresa=empresa,
+            tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
+            defaults={'limite_edicao_manual_pct': Decimal('5.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')},
+        )
+
         context.update({
             'empresa': empresa,
             'total_inventarios': total_inventarios,
@@ -469,15 +556,33 @@ class DashboardView(LoginRequiredMixin, TemplateView):
             'total_ativos': ClasseAtivo.objects.filter(empresa=empresa).count(),
             'total_dispositivos': DispositivoMovel.objects.filter(empresa=empresa).count(),
             'total_usuarios': Usuario.objects.filter(empresa=empresa).count(),
-            'ultimos_inventarios': inventarios_qs.select_related('usuario', 'dispositivo').order_by('-data_hora_fim')[:5],
+            'ultimos_inventarios': ultimos_inventarios,
+            'ultimo_inventario_id': str(ultimos_inventarios[0].id) if ultimos_inventarios else '',
+            'regra_func': regra_func,
+            'regra_terc': regra_terc,
         })
         return context
+
+
+class InventarioResumoStatusView(GestorRequiredMixin, View):
+    """Endpoint leve (JSON) para detectar novos lotes no Dashboard/Lista sem WebSockets."""
+
+    def get(self, request):
+        empresa = getattr(request.user, 'empresa', None)
+        if not empresa:
+            return JsonResponse({'total': 0, 'ultimo_id': ''})
+        qs = Inventario.objects.filter(empresa=empresa)
+        ultimo_id = qs.order_by('-data_hora_fim').values_list('id', flat=True).first()
+        return JsonResponse({
+            'total': qs.count(),
+            'ultimo_id': str(ultimo_id) if ultimo_id else '',
+        })
 
 
 # ==============================================================================
 # 4. MÓDULO DE INVENTÁRIOS E AUDITORIA (UC04)
 # ==============================================================================
-class InventarioListView(LoginRequiredMixin, ListView):
+class InventarioListView(GestorRequiredMixin, ListView):
     model = Inventario
     template_name = 'inventarios/inventario_list.html'
     context_object_name = 'inventarios'
@@ -489,7 +594,7 @@ class InventarioListView(LoginRequiredMixin, ListView):
             return Inventario.objects.none()
 
         qs = Inventario.objects.filter(empresa=empresa).select_related(
-            'usuario', 'dispositivo'
+            'usuario', 'dispositivo', 'regra_operacional'
         ).prefetch_related('itens__classe_ativo').order_by('-data_hora_fim')
 
         status_filtro = self.request.GET.get('status')
@@ -504,19 +609,27 @@ class InventarioListView(LoginRequiredMixin, ListView):
         context['status_atual'] = self.request.GET.get('status', 'TODOS')
         context['status_choices'] = Inventario.StatusAuditoria.choices
         if empresa:
-            context['total_divergentes'] = Inventario.objects.filter(
-                empresa=empresa, status_auditoria=Inventario.StatusAuditoria.DIVERGENTE
+            empresa_qs = Inventario.objects.filter(empresa=empresa)
+            ultimo_id = empresa_qs.order_by('-data_hora_fim').values_list('id', flat=True).first()
+            context['total_inventarios_empresa'] = empresa_qs.count()
+            context['ultimo_inventario_id'] = str(ultimo_id) if ultimo_id else ''
+            context['total_divergentes'] = empresa_qs.filter(
+                status_auditoria=Inventario.StatusAuditoria.DIVERGENTE
             ).count()
+        else:
+            context['total_inventarios_empresa'] = 0
+            context['ultimo_inventario_id'] = ''
+            context['total_divergentes'] = 0
         return context
 
 
-class AuditoriaInventarioView(LoginRequiredMixin, View):
+class AuditoriaInventarioView(GestorRequiredMixin, View):
     template_name = 'inventarios/auditoria_detalhe.html'
 
     def get_object(self, inventario_id):
         empresa = getattr(self.request.user, 'empresa', None)
         return get_object_or_404(
-            Inventario.objects.select_related('usuario', 'dispositivo', 'empresa'),
+            Inventario.objects.select_related('usuario', 'dispositivo', 'empresa', 'regra_operacional'),
             id=inventario_id,
             empresa=empresa
         )
@@ -563,7 +676,7 @@ class AuditoriaInventarioView(LoginRequiredMixin, View):
 # ==============================================================================
 # 5. MÓDULO DE ATIVOS (UC03)
 # ==============================================================================
-class ClasseAtivoListView(LoginRequiredMixin, ListView):
+class ClasseAtivoListView(GestorRequiredMixin, ListView):
     model = ClasseAtivo
     template_name = 'ativos/ativo_list.html'
     context_object_name = 'ativos'
@@ -573,7 +686,7 @@ class ClasseAtivoListView(LoginRequiredMixin, ListView):
         return ClasseAtivo.objects.filter(empresa=empresa).order_by('nome_classe') if empresa else ClasseAtivo.objects.none()
 
 
-class ClasseAtivoCreateView(LoginRequiredMixin, CreateView):
+class ClasseAtivoCreateView(GestorRequiredMixin, CreateView):
     model = ClasseAtivo
     form_class = ClasseAtivoForm
     template_name = 'ativos/ativo_form.html'
@@ -585,7 +698,7 @@ class ClasseAtivoCreateView(LoginRequiredMixin, CreateView):
         return super().form_valid(form)
 
 
-class ClasseAtivoUpdateView(LoginRequiredMixin, UpdateView):
+class ClasseAtivoUpdateView(GestorRequiredMixin, UpdateView):
     model = ClasseAtivo
     form_class = ClasseAtivoForm
     template_name = 'ativos/ativo_form.html'
@@ -599,7 +712,7 @@ class ClasseAtivoUpdateView(LoginRequiredMixin, UpdateView):
 # ==============================================================================
 # 6. MÓDULO DE USUÁRIOS E EQUIPE (UC01)
 # ==============================================================================
-class UsuarioListView(LoginRequiredMixin, ListView):
+class UsuarioListView(GestorRequiredMixin, ListView):
     model = Usuario
     template_name = 'usuarios/usuario_list.html'
     context_object_name = 'usuarios'
@@ -613,7 +726,7 @@ class UsuarioListView(LoginRequiredMixin, ListView):
         ).order_by('-date_joined')
 
 
-class UsuarioCreateView(LoginRequiredMixin, FormView):
+class UsuarioCreateView(GestorRequiredMixin, FormView):
     template_name = 'usuarios/usuario_form.html'
     form_class = UsuarioCreateForm
     success_url = reverse_lazy('usuario_list')
@@ -653,7 +766,7 @@ class UsuarioCreateView(LoginRequiredMixin, FormView):
         return super().form_valid(form)
 
 
-class UsuarioToggleStatusView(LoginRequiredMixin, View):
+class UsuarioToggleStatusView(GestorRequiredMixin, View):
     def post(self, request, pk):
         empresa = request.user.empresa
         user = get_object_or_404(Usuario, pk=pk, empresa=empresa)
@@ -667,7 +780,7 @@ class UsuarioToggleStatusView(LoginRequiredMixin, View):
 # ==============================================================================
 # 7. MÓDULO DE REGRAS OPERACIONAIS (UC02)
 # ==============================================================================
-class RegraOperacionalView(LoginRequiredMixin, View):
+class RegraOperacionalView(GestorRequiredMixin, View):
     template_name = 'regras/regras_form.html'
 
     def get_regras(self, empresa):
@@ -717,7 +830,7 @@ class RegraOperacionalView(LoginRequiredMixin, View):
 # ==============================================================================
 # 8. MÓDULO DE DISPOSITIVOS MÓVEIS (UC05)
 # ==============================================================================
-class DispositivoListView(LoginRequiredMixin, ListView):
+class DispositivoListView(GestorRequiredMixin, ListView):
     model = DispositivoMovel
     template_name = 'dispositivos/dispositivo_list.html'
     context_object_name = 'dispositivos'
@@ -741,7 +854,7 @@ class DispositivoListView(LoginRequiredMixin, ListView):
         )
 
 
-class DispositivoToggleStatusView(LoginRequiredMixin, View):
+class DispositivoToggleStatusView(GestorRequiredMixin, View):
     def post(self, request, pk):
         empresa = request.user.empresa
         disp = get_object_or_404(DispositivoMovel, pk=pk, empresa=empresa)
@@ -878,7 +991,7 @@ class PortalVitrinePublicaView(View):
         })
 
 
-class SolicitacaoListView(LoginRequiredMixin, ListView):
+class SolicitacaoListView(GestorRequiredMixin, ListView):
     """Painel do Gestor com a esteira de Manifestações de Interesse (RFQ) e parâmetros da vitrine."""
     model = SolicitacaoInteresse
     template_name = 'solicitacoes/solicitacao_list.html'
@@ -925,7 +1038,7 @@ class SolicitacaoListView(LoginRequiredMixin, ListView):
         return redirect('solicitacao_list')
 
 
-class SolicitacaoTriagemUpdateView(LoginRequiredMixin, View):
+class SolicitacaoTriagemUpdateView(GestorRequiredMixin, View):
     """Avança ou cancela uma Solicitação de Interesse na esteira logística e grava no Audit Trail."""
     def post(self, request, pk):
         empresa = request.user.empresa
@@ -972,7 +1085,7 @@ class SolicitacaoTriagemUpdateView(LoginRequiredMixin, View):
 # ==============================================================================
 # 10. PILAR 2 & 4: CENTRAL DE NOTIFICAÇÕES, DIGEST EXECUTIVO E TRILHA DE AUDITORIA
 # ==============================================================================
-class CentralNotificacoesView(LoginRequiredMixin, View):
+class CentralNotificacoesView(GestorRequiredMixin, View):
     """
     Exibe o Mural de Comunicados para a equipe, Alertas Críticos Anti-Ruído para o Diretor,
     disparo do Resumo Executivo Diário (Digest) e a Trilha Imutável de Eventos (Audit Trail).

@@ -4,12 +4,20 @@
 
 {% block content %}
 <!-- Cabeçalho -->
-<div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom"
+     id="inventarioPollingConfig"
+     data-total="{{ total_inventarios_empresa|default:0 }}"
+     data-ultimo-id="{{ ultimo_inventario_id|default:'' }}"
+     data-status-url="{% url 'inventario_status_json' %}">
   <div>
     <h1 class="h3 fw-bold mb-1">Auditoria de Inventários</h1>
     <p class="text-muted mb-0">Histórico de lotes transmitidos pelo aplicativo móvel com contagens da IA</p>
   </div>
-  <div>
+  <div class="d-flex align-items-center gap-2 mt-2 mt-md-0">
+    <span class="badge bg-light text-muted border fw-normal">Auto (5s)</span>
+    <button type="button" class="btn btn-outline-primary btn-sm" onclick="window.location.reload()">
+      <i class="bi bi-arrow-clockwise"></i> Atualizar
+    </button>
     {% if total_divergentes > 0 %}
       <span class="badge bg-danger p-2 fs-6 shadow-sm">
         <i class="bi bi-exclamation-triangle"></i> {{ total_divergentes }} divergência(s) pendente(s)
@@ -20,6 +28,13 @@
       </span>
     {% endif %}
   </div>
+</div>
+
+<div id="bannerNovoInventario" class="alert alert-info d-none d-flex justify-content-between align-items-center shadow-sm" role="alert">
+  <span><i class="bi bi-bell-fill"></i> <strong>Novo inventário recebido!</strong> Há novos lotes sincronizados no servidor.</span>
+  <button type="button" class="btn btn-info btn-sm text-white fw-semibold" onclick="window.location.reload()">
+    <i class="bi bi-arrow-clockwise"></i> Carregar agora
+  </button>
 </div>
 
 <!-- Filtros de Status (Pills) e Busca Rápida -->
@@ -97,7 +112,7 @@
                 <td>
                   <div class="d-flex flex-wrap gap-1">
                     {% for item in inv.itens.all %}
-                      <span class="badge {% if item.divergencia_percentual > 10.0 %}bg-danger{% else %}bg-secondary{% endif %}">
+                      <span class="badge {% if item.divergencia_percentual > inv.tolerancia_aplicada %}bg-danger{% else %}bg-secondary{% endif %}">
                         {{ item.classe_ativo.nome_classe }}: {{ item.qtd_confirmada_humano }}
                       </span>
                     {% empty %}
@@ -199,6 +214,31 @@
           }
         }
       });
+    }
+
+    const cfg = document.getElementById("inventarioPollingConfig");
+    const banner = document.getElementById("bannerNovoInventario");
+    if (cfg && cfg.dataset.statusUrl) {
+      const statusUrl = cfg.dataset.statusUrl;
+      const totalAtual = Number(cfg.dataset.total || 0);
+      const ultimoIdAtual = cfg.dataset.ultimoId || "";
+
+      setInterval(async function () {
+        if (document.hidden) return;
+        try {
+          const resp = await fetch(statusUrl, { headers: { "Accept": "application/json" }, cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (Number(data.total) !== totalAtual || (data.ultimo_id || "") !== ultimoIdAtual) {
+            const buscando = inputBusca && (document.activeElement === inputBusca || inputBusca.value.trim() !== "");
+            if (buscando && banner) {
+              banner.classList.remove("d-none");
+            } else {
+              window.location.reload();
+            }
+          }
+        } catch (e) {}
+      }, 5000);
     }
   });
 </script>
