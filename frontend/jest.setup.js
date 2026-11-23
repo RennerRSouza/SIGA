@@ -33,13 +33,23 @@ jest.mock('@react-native-community/geolocation', () => ({
 
 jest.mock('react-native-gesture-handler', () => {
   const View = require('react-native').View;
+  const createChainableGesture = () => {
+    const g = {};
+    g.onUpdate = () => g;
+    g.onEnd = () => g;
+    g.runOnJS = () => g;
+    g.maxDuration = () => g;
+    g.maxDistance = () => g;
+    return g;
+  };
   return {
     GestureHandlerRootView: View,
     GestureDetector: View,
     Gesture: {
-      Pinch: () => ({onUpdate: () => ({onEnd: () => ({})})}),
-      Pan: () => ({onUpdate: () => ({onEnd: () => ({})})}),
-      Tap: () => ({onEnd: () => ({})}),
+      Pinch: createChainableGesture,
+      Pan: createChainableGesture,
+      Tap: createChainableGesture,
+      Race: () => ({}),
       Simultaneous: () => ({}),
       Exclusive: () => ({}),
     },
