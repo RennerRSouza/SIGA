@@ -3,6 +3,7 @@ import { View, StyleSheet, Image, Text } from 'react-native';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, { useSharedValue, useAnimatedStyle } from 'react-native-reanimated';
 import { Detection } from '../../domain/entities/Detection';
+import { TableRowFilterDiagnostics } from '../../core/ai/tableRowFilter';
 import {
   RAIO_TOQUE_PX,
   encontrarMarcadorNoToque,
@@ -13,6 +14,10 @@ import { calcularTamanhoMarcadorProgressivo } from '../../core/ai/markerScale';
 interface DetectionOverlayProps {
   uri: string;
   detections: Detection[];
+  rawDetections?: Detection[];
+  diagnostics?: TableRowFilterDiagnostics;
+  showRawBoxes?: boolean;
+  showRowDiagnostics?: boolean;
   cameraPitch?: number | null;
   cameraRoll?: number | null;
   /** Toque em área vazia: coordenadas normalizadas [0,1]. */
@@ -29,6 +34,13 @@ const COLOR_MAP: Record<string, string> = {
   'manual': '#AF52DE',
 };
 
+const ROW_STATUS_COLOR: Record<string, string> = {
+  paired_primary: '#22C55E',
+  paired_secondary: '#38BDF8',
+  unpaired: '#F97316',
+  discarded_micro_row: '#EF4444',
+};
+
 /** Cor exclusiva para objetos não detectados pela IA e preditos geometricamente pelo algoritmo. */
 const PREDICTED_ALGO_COLOR = '#00E5FF';
 const DEFAULT_COLOR = '#FFD700';
@@ -36,6 +48,10 @@ const DEFAULT_COLOR = '#FFD700';
 export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   uri,
   detections,
+  rawDetections,
+  diagnostics,
+  showRawBoxes = false,
+  showRowDiagnostics = false,
   onAdicionarMarcador,
   onRemoverMarcador,
   cameraPitch,
@@ -84,6 +100,9 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
     });
 
   const gesture = Gesture.Race(pinchGesture, tapGesture);
+  const allDiagnosticRows = diagnostics
+    ? [...diagnostics.cleanRows, ...diagnostics.discardedMicroRows]
+    : [];
 
   return (
     <GestureDetector gesture={gesture}>
@@ -101,6 +120,81 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
           style={StyleSheet.absoluteFill}
           resizeMode="contain"
         />
+
+        {/* Camada opcional de boxes brutas da IA (SAHI/Standard pós-NMS) */}
+        {showRawBoxes && rawDetections && (
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
+            {rawDetections.map((det, idx) => {
+              const color = COLOR_MAP[det.label] || DEFAULT_COLOR;
+              return (
+                <View
+                  key={`raw-${idx}`}
+                  style={[
+                    styles.rawBox,
+                    {
+                      left: det.box.x * scaleX,
+                      top: det.box.y * scaleY,
+                      width: Math.max(4, det.box.width * scaleX),
+                      height: Math.max(4, det.box.height * scaleY),
+                      borderColor: color,
+                    },
+                  ]}
+                />
+              );
+            })}
+          </View>
+        )}
+
+        {/* Camada opcional de diagnóstico de filas interpretadas pelo algoritmo */}
+        {showRowDiagnostics && diagnostics && (
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
+            {allDiagnosticRows.map((row, idx) => {
+              const x1 = row.lineStart.x * scaleX;
+              const y1 = row.lineStart.y * scaleY;
+              const x2 = row.lineEnd.x * scaleX;
+              const y2 = row.lineEnd.y * scaleY;
+              const dx = x2 - x1;
+              const dy = y2 - y1;
+              const length = Math.hypot(dx, dy);
+              const angleRad = Math.atan2(dy, dx);
+              const midX = (x1 + x2) / 2;
+              const midY = (y1 + y2) / 2;
+              const color = ROW_STATUS_COLOR[row.status] ?? '#FFFFFF';
+
+              return (
+                <React.Fragment key={`diag-row-${row.id}-${idx}`}>
+                  {length >= 2 && (
+                    <View
+                      style={[
+                        styles.rowDiagLine,
+                        {
+                          width: length,
+                          left: midX - length / 2,
+                          top: midY - 1,
+                          backgroundColor: color,
+                          transform: [{ rotate: `${angleRad}rad` }],
+                        },
+                      ]}
+                    />
+                  )}
+                  <View
+                    style={[
+                      styles.rowTag,
+                      {
+                        left: Math.max(2, x1 - 12),
+                        top: Math.max(2, y1 - 14),
+                        borderColor: color,
+                      },
+                    ]}>
+                    <Text style={[styles.rowTagText, { color }]}>
+                      {row.status === 'discarded_micro_row' ? `X${Math.abs(row.id)}` : `R${row.id}`}
+                    </Text>
+                  </View>
+                </React.Fragment>
+              );
+            })}
+          </View>
+        )}
 
         {/* Camada de linhas guia (a partir das boxes invisíveis) e números escalados por profundidade */}
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
@@ -173,6 +267,7 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
                 <View
                   style={[
                     styles.numberBadge,
+                    det.predictedCenter && styles.assumedBadgeRing,
                     {
                       height: pillHeight,
                       minWidth: pillMinWidth,
@@ -180,7 +275,7 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
                       paddingHorizontal: Math.max(1, Math.round(fontSize * 0.18)),
                       left: centerX - pillMinWidth / 2,
                       top: centerY - pillHeight / 2,
-                      borderColor: color,
+                      borderColor: det.predictedCenter ? '#FF00FF' : color,
                     },
                   ]}
                 >
@@ -205,6 +300,30 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderRadius: 8,
   },
+  rawBox: {
+    position: 'absolute',
+    borderWidth: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    zIndex: 980,
+  },
+  rowDiagLine: {
+    position: 'absolute',
+    height: 2,
+    opacity: 0.85,
+    zIndex: 985,
+  },
+  rowTag: {
+    position: 'absolute',
+    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 3,
+    zIndex: 986,
+  },
+  rowTagText: {
+    fontSize: 9,
+    fontWeight: '800',
+  },
   anchorDot: {
     position: 'absolute',
     zIndex: 992,
@@ -222,6 +341,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     zIndex: 999,
     elevation: 10,
+  },
+  assumedBadgeRing: {
+    borderWidth: 2,
+    backgroundColor: 'rgba(88, 28, 135, 0.92)',
   },
   numberText: {
     color: '#FFFFFF',

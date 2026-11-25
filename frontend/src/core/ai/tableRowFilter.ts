@@ -53,6 +53,80 @@ export interface ProjectedJoint {
   t: number;
   scale: number;
   isPredictedSlot?: boolean;
+  slotReason?: 'real_joint' | 'internal_gap' | 'lead_partner' | 'trail_partner';
+}
+
+export type DiagnosticSlotSource = 'ai_detected' | 'assumed_no_ai';
+export type DiagnosticSlotReason = 'real_joint' | 'internal_gap' | 'lead_partner' | 'trail_partner';
+export type DiagnosticRowStatus =
+  | 'paired_primary'
+  | 'paired_secondary'
+  | 'unpaired'
+  | 'discarded_micro_row';
+
+export interface DiagnosticJointPoint {
+  cx: number;
+  cy: number;
+  l: number;
+  t: number;
+  score: number;
+}
+
+export interface DiagnosticSlot {
+  cx: number;
+  cy: number;
+  l: number;
+  t: number;
+  centerX: number;
+  centerY: number;
+  source: DiagnosticSlotSource;
+  reason: DiagnosticSlotReason;
+  score: number;
+  label: string;
+}
+
+export interface DiagnosticRow {
+  id: number;
+  jointCount: number;
+  lMin: number;
+  lMax: number;
+  tAtMid: number;
+  slope: number;
+  intercept: number;
+  lineStart: Vec2;
+  lineEnd: Vec2;
+  joints: DiagnosticJointPoint[];
+  removedDuplicateJoints: DiagnosticJointPoint[];
+  status: DiagnosticRowStatus;
+}
+
+export interface DiagnosticPair {
+  pairIndex: number;
+  rowLId: number;
+  rowRId: number;
+  primaryRowId: number;
+  secondaryRowId: number;
+  normWidth: number;
+  slots: DiagnosticSlot[];
+}
+
+export interface TableRowFilterDiagnostics {
+  orientationDeg: number;
+  frame: OrientationFrame;
+  rawRowCount: number;
+  cleanRowCount: number;
+  discardedMicroRows: DiagnosticRow[];
+  cleanRows: DiagnosticRow[];
+  pairs: DiagnosticPair[];
+  unpairedRows: Array<{rowId: number; slots: DiagnosticSlot[]}>;
+  counts: {
+    rawJoints: number;
+    rawDirect: number;
+    finalTotal: number;
+    aiDetectedTables: number;
+    assumedNoAiTables: number;
+    directObjects: number;
+  };
 }
 
 export interface LineFit {
@@ -419,8 +493,17 @@ export function identificarFilasTableJoint(
   pitch: number | null | undefined,
   cfg: TableRowFilterConfig,
 ): DetectedRow[] {
+  return identificarFilasTableJointDetalhado(joints, frame, pitch, cfg).rows;
+}
+
+function identificarFilasTableJointDetalhado(
+  joints: Detection[],
+  frame: OrientationFrame,
+  pitch: number | null | undefined,
+  cfg: TableRowFilterConfig,
+): {rows: DetectedRow[]; discardedMicroRows: DetectedRow[]} {
   if (joints.length === 0) {
-    return [];
+    return {rows: [], discardedMicroRows: []};
   }
 
   const isVerticalOrientation = Math.abs(frame.uL.y) >= Math.abs(frame.uL.x);
@@ -570,6 +653,7 @@ export function identificarFilasTableJoint(
   // e reabsorve pontos isolados que pertençam geometricamente a uma fila principal.
   const maxRowLen = mergedClusters.reduce((m, c) => Math.max(m, c.length), 0);
   let finalClusters: ProjectedJoint[][];
+  const discardedClusters: ProjectedJoint[][] = [];
   if (maxRowLen >= 6) {
     const minValidLen = Math.max(3, Math.round(maxRowLen * 0.28));
     const major = mergedClusters.filter(c => c.length >= minValidLen);
@@ -577,6 +661,7 @@ export function identificarFilasTableJoint(
 
     if (major.length > 0) {
       for (const mc of minor) {
+        const unabsorbed: ProjectedJoint[] = [];
         for (const pt of mc) {
           let bestMajIdx = -1;
           let bestDist = Infinity;
@@ -601,7 +686,12 @@ export function identificarFilasTableJoint(
           if (bestMajIdx >= 0) {
             major[bestMajIdx].push(pt);
             major[bestMajIdx].sort((a, b) => a.l - b.l);
+          } else {
+            unabsorbed.push(pt);
           }
+        }
+        if (unabsorbed.length > 0) {
+          discardedClusters.push(unabsorbed);
         }
       }
       finalClusters = major;
@@ -617,20 +707,23 @@ export function identificarFilasTableJoint(
   const lGlobalMax = allL.length > 0 ? Math.max(...allL) : 1;
   const lMid = (lGlobalMin + lGlobalMax) / 2;
 
-  const rows: DetectedRow[] = finalClusters.map((pts, idx) => {
-    const ordered = [...pts].sort((a, b) => a.l - b.l);
-    const fit = isDenseHorizontal
-      ? fitHorizontalPerspective(ordered)
-      : fitTransverseLine(ordered, isVerticalOrientation);
-    return {
-      id: idx,
-      joints: ordered,
-      fit,
-      lMin: ordered[0].l,
-      lMax: ordered[ordered.length - 1].l,
-      tAtMid: fit.evalAt(lMid),
-    };
-  });
+  const buildDetectedRows = (clusterList: ProjectedJoint[][]): DetectedRow[] =>
+    clusterList.map((pts, idx) => {
+      const ordered = [...pts].sort((a, b) => a.l - b.l);
+      const fit = isDenseHorizontal
+        ? fitHorizontalPerspective(ordered)
+        : fitTransverseLine(ordered, isVerticalOrientation);
+      return {
+        id: idx,
+        joints: ordered,
+        fit,
+        lMin: ordered[0].l,
+        lMax: ordered[ordered.length - 1].l,
+        tAtMid: fit.evalAt(lMid),
+      };
+    });
+
+  const rows: DetectedRow[] = buildDetectedRows(finalClusters);
 
   // Ordena transversalmente (esquerda -> direita ou cima -> baixo)
   rows.sort((a, b) => a.tAtMid - b.tAtMid);
@@ -664,7 +757,12 @@ export function identificarFilasTableJoint(
     }
   }
 
-  return rows;
+  const discardedMicroRows = buildDetectedRows(discardedClusters).map((r, idx) => ({
+    ...r,
+    id: -(idx + 1),
+  }));
+
+  return {rows, discardedMicroRows};
 }
 
 /**
@@ -738,8 +836,18 @@ export function eliminarRepetidasNaFila(
   cfg: TableRowFilterConfig,
   allRowsContext?: DetectedRow[],
 ): DetectedRow {
+  return eliminarRepetidasNaFilaDetalhado(row, frame, pitch, cfg, allRowsContext).row;
+}
+
+function eliminarRepetidasNaFilaDetalhado(
+  row: DetectedRow,
+  frame: OrientationFrame,
+  pitch: number | null | undefined,
+  cfg: TableRowFilterConfig,
+  allRowsContext?: DetectedRow[],
+): {row: DetectedRow; removedDuplicates: ProjectedJoint[]} {
   if (row.joints.length <= 1) {
-    return row;
+    return {row, removedDuplicates: []};
   }
 
   const isVerticalOrientation = Math.abs(frame.uL.y) >= Math.abs(frame.uL.x);
@@ -751,6 +859,7 @@ export function eliminarRepetidasNaFila(
   );
 
   const deduped: ProjectedJoint[] = [ordered[0]];
+  const removedDuplicates: ProjectedJoint[] = [];
   for (let i = 1; i < ordered.length; i++) {
     const prev = deduped[deduped.length - 1];
     const curr = ordered[i];
@@ -762,7 +871,10 @@ export function eliminarRepetidasNaFila(
     if (Math.abs(curr.l - prev.l) < minLocalStep) {
       // Marcação duplicada na mesma dobradiça: mantém a de maior confiança
       if (curr.det.score > prev.det.score) {
+        removedDuplicates.push(prev);
         deduped[deduped.length - 1] = curr;
+      } else {
+        removedDuplicates.push(curr);
       }
     } else {
       deduped.push(curr);
@@ -771,11 +883,14 @@ export function eliminarRepetidasNaFila(
 
   const fit = fitTransverseLine(deduped, isVerticalOrientation);
   return {
-    ...row,
-    joints: deduped,
-    fit,
-    lMin: deduped[0].l,
-    lMax: deduped[deduped.length - 1].l,
+    row: {
+      ...row,
+      joints: deduped,
+      fit,
+      lMin: deduped[0].l,
+      lMax: deduped[deduped.length - 1].l,
+    },
+    removedDuplicates,
   };
 }
 
@@ -1031,6 +1146,7 @@ export function alinharEPreverFaltantesNaFila(
   const createPredictedSlotAt = (
     lPos: number,
     template: ProjectedJoint,
+    slotReason: 'internal_gap' | 'lead_partner' | 'trail_partner',
   ): ProjectedJoint => {
     const tPos = reta.evalAt(lPos);
     const pos = unprojectPoint(lPos, tPos, frame);
@@ -1044,6 +1160,7 @@ export function alinharEPreverFaltantesNaFila(
       t: tPos,
       scale: calcularEscalaProfundidade3D(cy, pitch),
       isPredictedSlot: true,
+      slotReason,
     };
   };
 
@@ -1062,7 +1179,7 @@ export function alinharEPreverFaltantesNaFila(
       leadGap >= 0.85 * expectedStep &&
       leadGap <= 1.45 * expectedStep
     ) {
-      resultSlots.push(createPredictedSlotAt(firstS.l, firstP));
+      resultSlots.push(createPredictedSlotAt(firstS.l, firstP, 'lead_partner'));
     }
   }
 
@@ -1072,6 +1189,7 @@ export function alinharEPreverFaltantesNaFila(
     resultSlots.push({
       ...curr,
       isPredictedSlot: false,
+      slotReason: 'real_joint',
     });
 
     if (i < ordered.length - 1) {
@@ -1094,7 +1212,7 @@ export function alinharEPreverFaltantesNaFila(
             lPred = partnerMatch.l;
           }
           const template = curr.det.score >= next.det.score ? curr : next;
-          resultSlots.push(createPredictedSlotAt(lPred, template));
+          resultSlots.push(createPredictedSlotAt(lPred, template, 'internal_gap'));
         }
       }
     }
@@ -1115,7 +1233,7 @@ export function alinharEPreverFaltantesNaFila(
       trailGap >= 0.85 * expectedStep &&
       trailGap <= 1.45 * expectedStep
     ) {
-      resultSlots.push(createPredictedSlotAt(lastS.l, lastP));
+      resultSlots.push(createPredictedSlotAt(lastS.l, lastP, 'trail_partner'));
     }
   }
 
@@ -1129,7 +1247,7 @@ function buildPairedTableObjects(
   frame: OrientationFrame,
   pitch: number | null | undefined,
   cfg: TableRowFilterConfig,
-): Detection[] {
+): {detections: Detection[]; diagnosticSlots: DiagnosticSlot[]; primaryRowId: number; secondaryRowId: number} {
   // Lado padrão = fila com mais detecções; linha-guia única parte exclusivamente desse lado.
   const primaryRow = rowL.joints.length >= rowR.joints.length ? rowL : rowR;
   const secondaryRow = primaryRow === rowL ? rowR : rowL;
@@ -1137,7 +1255,8 @@ function buildPairedTableObjects(
   const retaR = construirRetaAlinhamentoExtremos(rowR);
 
   const slots = alinharEPreverFaltantesNaFila(primaryRow, secondaryRow, frame, pitch, cfg);
-  const results: Detection[] = [];
+  const detections: Detection[] = [];
+  const diagnosticSlots: DiagnosticSlot[] = [];
 
   for (const slot of slots) {
     // Para objetos detectados pela IA, usa exatamente a posição original da detecção;
@@ -1150,13 +1269,29 @@ function buildPairedTableObjects(
     const centerT = (retaL.evalAt(slot.l) + retaR.evalAt(slot.l)) / 2;
     const center = unprojectPoint(slot.l, centerT, frame);
     const predictedCenter = Boolean(slot.isPredictedSlot);
+    const det = makeCenteredObjectDetection(center, slot.det, [anchor], predictedCenter);
 
-    results.push(
-      makeCenteredObjectDetection(center, slot.det, [anchor], predictedCenter),
-    );
+    detections.push(det);
+    diagnosticSlots.push({
+      cx: anchor.x,
+      cy: anchor.y,
+      l: slot.l,
+      t: slot.t,
+      centerX: det.box.x + det.box.width / 2,
+      centerY: det.box.y + det.box.height / 2,
+      source: predictedCenter ? 'assumed_no_ai' : 'ai_detected',
+      reason: slot.slotReason ?? (predictedCenter ? 'internal_gap' : 'real_joint'),
+      score: slot.det.score,
+      label: slot.det.label,
+    });
   }
 
-  return results;
+  return {
+    detections,
+    diagnosticSlots,
+    primaryRowId: primaryRow.id,
+    secondaryRowId: secondaryRow.id,
+  };
 }
 
 function deduplicateDirectObjects(
@@ -1215,19 +1350,72 @@ function deduplicateDirectObjects(
   return kept;
 }
 
+function toDiagnosticJoint(j: ProjectedJoint): DiagnosticJointPoint {
+  return {
+    cx: j.cx,
+    cy: j.cy,
+    l: j.l,
+    t: j.t,
+    score: j.det.score,
+  };
+}
+
+function toDiagnosticRow(
+  row: DetectedRow,
+  frame: OrientationFrame,
+  status: DiagnosticRowStatus,
+  removedDuplicates: ProjectedJoint[],
+): DiagnosticRow {
+  const start = unprojectPoint(row.lMin, row.fit.evalAt(row.lMin), frame);
+  const end = unprojectPoint(row.lMax, row.fit.evalAt(row.lMax), frame);
+  return {
+    id: row.id,
+    jointCount: row.joints.length,
+    lMin: row.lMin,
+    lMax: row.lMax,
+    tAtMid: row.tAtMid,
+    slope: row.fit.slope,
+    intercept: row.fit.intercept,
+    lineStart: {x: clamp01(start.x), y: clamp01(start.y)},
+    lineEnd: {x: clamp01(end.x), y: clamp01(end.y)},
+    joints: row.joints.map(toDiagnosticJoint),
+    removedDuplicateJoints: removedDuplicates.map(toDiagnosticJoint),
+    status,
+  };
+}
+
 /**
- * Pipeline completo de filtragem espacial 3D:
- * 1) Descobre orientação dominante das filas (qualquer ângulo);
- * 2) Agrupa `table_joint` em filas sem cruzamento e elimina duplicatas na fila;
- * 3) Pareia filas de `table_joint` pela regra de distância normalizada por altura/ângulo;
- * 4) Calcula/prediz o centro da mesa inteira e gera âncoras de linha guia a partir das boxes invisíveis.
+ * Executa o pipeline completo de filtragem espacial 3D retornando também os metadados
+ * diagnósticos de todas as filas interpretadas, pares, micro-filas descartadas e slots
+ * assumidos sem anotação direta da IA.
  */
-export function filtrarEParearDeteccoes(
+export function filtrarEParearDeteccoesComDiagnostico(
   rawDetections: Detection[],
   options: FilterRowOptions = {},
-): Detection[] {
+): {detections: Detection[]; diagnostics: TableRowFilterDiagnostics} {
   if (rawDetections.length === 0) {
-    return [];
+    const emptyFrame: OrientationFrame = {uL: {x: 0, y: -1}, uT: {x: 1, y: 0}};
+    return {
+      detections: [],
+      diagnostics: {
+        orientationDeg: 270,
+        frame: emptyFrame,
+        rawRowCount: 0,
+        cleanRowCount: 0,
+        discardedMicroRows: [],
+        cleanRows: [],
+        pairs: [],
+        unpairedRows: [],
+        counts: {
+          rawJoints: 0,
+          rawDirect: 0,
+          finalTotal: 0,
+          aiDetectedTables: 0,
+          assumedNoAiTables: 0,
+          directObjects: 0,
+        },
+      },
+    };
   }
 
   const cfg: TableRowFilterConfig = {...DEFAULT_ROW_FILTER_CONFIG, ...options.config};
@@ -1239,20 +1427,66 @@ export function filtrarEParearDeteccoes(
   const orientationSource =
     joints.length >= 2 ? joints.map(getDetectionCenter) : rawDetections.map(getDetectionCenter);
   const frame = estimarOrientacaoDominante(orientationSource);
+  const orientationDeg = ((Math.atan2(frame.uL.y, frame.uL.x) * 180) / Math.PI + 360) % 360;
 
-  const rawRows = identificarFilasTableJoint(joints, frame, pitch, cfg);
-  const cleanRows = rawRows.map(r => eliminarRepetidasNaFila(r, frame, pitch, cfg, rawRows));
+  const {rows: rawRows, discardedMicroRows} = identificarFilasTableJointDetalhado(
+    joints,
+    frame,
+    pitch,
+    cfg,
+  );
+
+  const dedupedResults = rawRows.map(r =>
+    eliminarRepetidasNaFilaDetalhado(r, frame, pitch, cfg, rawRows),
+  );
+  const cleanRows = dedupedResults.map(res => res.row);
+  const removedByRowId = new Map<number, ProjectedJoint[]>();
+  dedupedResults.forEach(res => removedByRowId.set(res.row.id, res.removedDuplicates));
+
   const {pairs, unpaired} = parearFilasDeMesas(cleanRows, directObjects, frame, pitch, cfg);
 
-  const tableObjects: Detection[] = [];
-  for (const [rowL, rowR] of pairs) {
-    tableObjects.push(...buildPairedTableObjects(rowL, rowR, frame, pitch, cfg));
+  const rowStatusById = new Map<number, DiagnosticRowStatus>();
+  for (const r of cleanRows) {
+    rowStatusById.set(r.id, 'unpaired');
   }
 
+  const tableObjects: Detection[] = [];
+  const diagnosticPairs: DiagnosticPair[] = [];
+  let aiDetectedTables = 0;
+  let assumedNoAiTables = 0;
+
+  pairs.forEach(([rowL, rowR], pairIndex) => {
+    const paired = buildPairedTableObjects(rowL, rowR, frame, pitch, cfg);
+    tableObjects.push(...paired.detections);
+    rowStatusById.set(paired.primaryRowId, 'paired_primary');
+    rowStatusById.set(paired.secondaryRowId, 'paired_secondary');
+
+    for (const s of paired.diagnosticSlots) {
+      if (s.source === 'assumed_no_ai') {
+        assumedNoAiTables++;
+      } else {
+        aiDetectedTables++;
+      }
+    }
+
+    diagnosticPairs.push({
+      pairIndex,
+      rowLId: rowL.id,
+      rowRId: rowR.id,
+      primaryRowId: paired.primaryRowId,
+      secondaryRowId: paired.secondaryRowId,
+      normWidth: estimateNormalizedRowDistance(rowL, rowR, frame, pitch),
+      slots: paired.diagnosticSlots,
+    });
+  });
+
   // Filas isoladas de table_joint (sem fila parceira visível): mantém detecções reais e só prevê lacunas
+  const unpairedRowsDiag: Array<{rowId: number; slots: DiagnosticSlot[]}> = [];
   for (const row of unpaired) {
     const slots = alinharEPreverFaltantesNaFila(row, null, frame, pitch, cfg);
     const reta = construirRetaAlinhamentoExtremos(row);
+    const rowDiagSlots: DiagnosticSlot[] = [];
+
     for (const slot of slots) {
       const anchor: GuideAnchor = {
         x: clamp01(slot.cx),
@@ -1260,12 +1494,78 @@ export function filtrarEParearDeteccoes(
       };
       const offsetT = (row.tAtMid < 0.5 ? 1 : -1) * cfg.minPairWidthBase * 0.5 * slot.scale;
       const estimatedCenter = unprojectPoint(slot.l, reta.evalAt(slot.l) + offsetT, frame);
-      tableObjects.push(
-        makeCenteredObjectDetection(estimatedCenter, slot.det, [anchor], Boolean(slot.isPredictedSlot)),
-      );
+      const predictedCenter = Boolean(slot.isPredictedSlot);
+      const det = makeCenteredObjectDetection(estimatedCenter, slot.det, [anchor], predictedCenter);
+      tableObjects.push(det);
+
+      if (predictedCenter) {
+        assumedNoAiTables++;
+      } else {
+        aiDetectedTables++;
+      }
+
+      rowDiagSlots.push({
+        cx: anchor.x,
+        cy: anchor.y,
+        l: slot.l,
+        t: slot.t,
+        centerX: det.box.x + det.box.width / 2,
+        centerY: det.box.y + det.box.height / 2,
+        source: predictedCenter ? 'assumed_no_ai' : 'ai_detected',
+        reason: slot.slotReason ?? (predictedCenter ? 'internal_gap' : 'real_joint'),
+        score: slot.det.score,
+        label: slot.det.label,
+      });
     }
+
+    unpairedRowsDiag.push({rowId: row.id, slots: rowDiagSlots});
   }
 
   const cleanDirectObjects = deduplicateDirectObjects(directObjects, frame, pitch, cfg);
-  return [...tableObjects, ...cleanDirectObjects];
+  const detections = [...tableObjects, ...cleanDirectObjects];
+
+  return {
+    detections,
+    diagnostics: {
+      orientationDeg,
+      frame,
+      rawRowCount: rawRows.length,
+      cleanRowCount: cleanRows.length,
+      discardedMicroRows: discardedMicroRows.map(r =>
+        toDiagnosticRow(r, frame, 'discarded_micro_row', []),
+      ),
+      cleanRows: cleanRows.map(r =>
+        toDiagnosticRow(
+          r,
+          frame,
+          rowStatusById.get(r.id) ?? 'unpaired',
+          removedByRowId.get(r.id) ?? [],
+        ),
+      ),
+      pairs: diagnosticPairs,
+      unpairedRows: unpairedRowsDiag,
+      counts: {
+        rawJoints: joints.length,
+        rawDirect: directObjects.length,
+        finalTotal: detections.length,
+        aiDetectedTables,
+        assumedNoAiTables,
+        directObjects: cleanDirectObjects.length,
+      },
+    },
+  };
+}
+
+/**
+ * Pipeline completo de filtragem espacial 3D:
+ * 1) Descobre orientação dominante das filas (qualquer ângulo);
+ * 2) Agrupa `table_joint` em filas sem cruzamento e elimina duplicatas na fila;
+ * 3) Pareia filas de `table_joint` pela regra de distância normalizada por altura/ângulo;
+ * 4) Calcula/prediz o centro da mesa inteira e gera âncoras de linha guia a partir das boxes invisíveis.
+ */
+export function filtrarEParearDeteccoes(
+  rawDetections: Detection[],
+  options: FilterRowOptions = {},
+): Detection[] {
+  return filtrarEParearDeteccoesComDiagnostico(rawDetections, options).detections;
 }

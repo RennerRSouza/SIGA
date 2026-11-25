@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 import {container} from '../../core/di/container';
+import {DevAnalysisOptions, getDevAnalysisOptions} from '../../core/ai/devLabConfig';
 import {criarMarcadorManual} from '../../core/utils/marcadores';
 import {
   DEFAULT_REGRA_OPERACIONAL,
@@ -23,6 +24,8 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
   // Marcadores editáveis na tela (começam com o que o YOLO detectou)
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [runNonce, setRunNonce] = useState(0);
+  const [runOptions, setRunOptions] = useState<DevAnalysisOptions>(() => getDevAnalysisOptions());
 
   useEffect(() => {
     let ativo = true;
@@ -52,7 +55,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     setState({status: 'processing'});
     setDetections([]);
     container.contarObjetos
-      .execute(imageUri, cameraPitch)
+      .execute(imageUri, cameraPitch, runOptions)
       .then(resultado => {
         if (cancelled) {
           return;
@@ -65,7 +68,12 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     return () => {
       cancelled = true;
     };
-  }, [imageUri, cameraPitch]);
+  }, [imageUri, cameraPitch, runNonce, runOptions]);
+
+  const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
+    setRunOptions(overrideOptions ?? getDevAnalysisOptions());
+    setRunNonce(n => n + 1);
+  }, []);
 
   const ajustar = useCallback((delta: number) => setConfirmado(v => Math.max(0, v + delta)), []);
 
@@ -152,5 +160,6 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     detections,
     adicionarMarcador,
     removerMarcador,
+    reanalisar,
   };
 }

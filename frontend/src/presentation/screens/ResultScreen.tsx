@@ -1,5 +1,5 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,9 +11,11 @@ import {
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { container } from '../../core/di/container';
+import { MODEL_CATALOG, useDevAnalysisOptions } from '../../core/ai/devLabConfig';
 import { theme } from '../../core/theme';
 import { formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
 import { DetectionOverlay } from '../components/DetectionOverlay';
+import { DevLabControls } from '../components/DevLabControls';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
@@ -39,7 +41,10 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     adicionarMarcador,
     removerMarcador,
+    reanalisar,
   } = useContagemFlow(imageUri, cameraPitch);
+  const [devOptions, updateDevOptions] = useDevAnalysisOptions();
+  const [showLabDrawer, setShowLabDrawer] = useState(false);
 
   const onSalvar = async () => {
     if (foraDoHorario) {
@@ -111,12 +116,46 @@ export function ResultScreen({ route, navigation }: Props) {
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
       <ScrollView contentContainerStyle={styles.content}>
-        
+        {/* Barra de telemetria e alternância rápida do Dev Lab */}
+        <View style={styles.labBar}>
+          <View style={styles.labMeta}>
+            <Text style={styles.labMetaTitle}>
+              {MODEL_CATALOG[resultado.modelKey ?? devOptions.modelKey].shortLabel} •{' '}
+              {(resultado.method ?? devOptions.method).toUpperCase()}
+              {resultado.tileCount && resultado.tileCount > 1 ? ` (${resultado.tileCount} passes)` : ''}
+            </Text>
+            <Text style={styles.labMetaSub}>
+              IA: {resultado.inferenceMs ?? resultado.duracaoMs} ms | Pós: {resultado.postprocessMs ?? 0} ms |{' '}
+              Brutas: {resultado.rawDetections?.length ?? resultado.total} | Assumidas s/ IA:{' '}
+              {resultado.assumedNoAiCount ?? 0}
+            </Text>
+          </View>
+          <PrimaryButton
+            label={showLabDrawer ? 'Ocultar Lab' : 'Trocar IA/SAHI'}
+            onPress={() => setShowLabDrawer(v => !v)}
+            variant="ghost"
+          />
+        </View>
+
+        {showLabDrawer && (
+          <View style={styles.labDrawer}>
+            <DevLabControls options={devOptions} onChange={updateDevOptions} compact />
+            <PrimaryButton
+              label="Reanalisar esta imagem"
+              onPress={() => reanalisar(devOptions)}
+            />
+          </View>
+        )}
+
         {/* Contêiner da Imagem + Caixas + Placar */}
         <View style={styles.imageWrapper}>
           <DetectionOverlay 
             uri={imageUri} 
             detections={detections}
+            rawDetections={resultado.rawDetections}
+            diagnostics={resultado.diagnostics}
+            showRawBoxes={devOptions.showRawBoxes}
+            showRowDiagnostics={devOptions.showRowDiagnostics}
             onAdicionarMarcador={adicionarMarcador}
             onRemoverMarcador={removerMarcador}
             cameraPitch={cameraPitch} 
@@ -236,5 +275,30 @@ const styles = StyleSheet.create({
   },
   inputInvalido: {
     borderColor: theme.colors.danger,
+  },
+  labBar: {
+    backgroundColor: '#0F172A',
+    borderRadius: 10,
+    padding: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  labMeta: {
+    flex: 1,
+  },
+  labMetaTitle: {
+    color: '#F8FAFC',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  labMetaSub: {
+    color: '#94A3B8',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  labDrawer: {
+    gap: 8,
   },
 });

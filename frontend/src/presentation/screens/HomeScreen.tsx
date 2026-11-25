@@ -15,6 +15,7 @@ import {
 import {useCameraPermission} from 'react-native-vision-camera';
 import Geolocation from '@react-native-community/geolocation';
 import {container} from '../../core/di/container';
+import {useDevAnalysisOptions} from '../../core/ai/devLabConfig';
 import {pickImage} from '../../core/gallery/pickImage';
 import {
   DEFAULT_REGRA_OPERACIONAL,
@@ -22,6 +23,7 @@ import {
   estaDentroHorarioPermitido,
   formatarJanelaHorario,
 } from '../../data/datasources/AppConfigDataSource';
+import {DevLabControls} from '../components/DevLabControls';
 import {ServidorConfigModal} from '../components/ServidorConfigModal';
 import {useHistorico} from '../hooks/useHistorico';
 import {RootStackParamList} from '../navigation/types';
@@ -36,6 +38,7 @@ export function HomeScreen({navigation}: Props) {
   const [conectado, setConectado] = useState<boolean | null>(null);
   const [statusDispositivo, setStatusDispositivo] = useState<string | undefined>();
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
+  const [devOptions, updateDevOptions] = useDevAnalysisOptions();
 
   const atualizarRegra = useCallback(async () => {
     try {
@@ -116,8 +119,8 @@ export function HomeScreen({navigation}: Props) {
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.header}>
           <View>
-            <Text style={styles.greeting}>SIGA Mobile</Text>
-            <Text style={styles.subtitle}>Gestão de Ativos Inteligente</Text>
+            <Text style={styles.greeting}>SIGA Dev Lab</Text>
+            <Text style={styles.subtitle}>Testes de IA (SAHI / Modelos)</Text>
           </View>
           <TouchableOpacity
             style={styles.configButton}
@@ -131,6 +134,8 @@ export function HomeScreen({navigation}: Props) {
             </View>
           </TouchableOpacity>
         </View>
+
+        <DevLabControls options={devOptions} onChange={updateDevOptions} />
 
         <Text style={styles.sectionTitle}>Nova Contagem</Text>
         <View style={styles.actionRow}>

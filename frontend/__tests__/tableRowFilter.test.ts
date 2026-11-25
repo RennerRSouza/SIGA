@@ -3,6 +3,7 @@ import {
   DEFAULT_ROW_FILTER_CONFIG,
   estimarOrientacaoDominante,
   filtrarEParearDeteccoes,
+  filtrarEParearDeteccoesComDiagnostico,
   identificarFilasTableJoint,
   parearFilasDeMesas,
 } from '../src/core/ai/tableRowFilter';
@@ -212,5 +213,46 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
       const cx = item.box.x + item.box.width / 2;
       expect(cx).toBeCloseTo(0.5, 1);
     }
+  });
+
+  it('retorna diagnóstico detalhado distinguindo ai_detected vs assumed_no_ai, pares, unpaired e micro-filas descartadas', () => {
+    const pitch = 75;
+    const ysAll = [0.88, 0.80, 0.725, 0.655, 0.59, 0.53];
+    const dets: Detection[] = [];
+
+    for (let i = 0; i < ysAll.length; i++) {
+      const y = ysAll[i];
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      if (i !== 3) {
+        dets.push(makeDet(0.45 - 0.08 * s, y, 'table_joint', 0.91));
+      }
+      if (i !== 1 && i !== 3) {
+        dets.push(makeDet(0.45 + 0.08 * s, y, 'table_joint', 0.89));
+      }
+    }
+    // Duplicata na base esquerda (deve entrar em removedDuplicateJoints)
+    dets.push(makeDet(0.45 - 0.08 * calcularEscalaProfundidade3D(0.88, pitch), 0.876, 'table_joint', 0.5));
+    // Micro-fila isolada (deve entrar em discardedMicroRows)
+    dets.push(makeDet(0.85, 0.40, 'table_joint', 0.42));
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(detections).toHaveLength(6);
+    expect(diagnostics.counts.finalTotal).toBe(6);
+    expect(diagnostics.counts.aiDetectedTables).toBe(5);
+    expect(diagnostics.counts.assumedNoAiTables).toBe(1);
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(diagnostics.discardedMicroRows.length).toBeGreaterThanOrEqual(1);
+    expect(diagnostics.discardedMicroRows[0].status).toBe('discarded_micro_row');
+
+    const assumedSlots = diagnostics.pairs[0].slots.filter(s => s.source === 'assumed_no_ai');
+    const aiSlots = diagnostics.pairs[0].slots.filter(s => s.source === 'ai_detected');
+    expect(assumedSlots).toHaveLength(1);
+    expect(assumedSlots[0].reason).toBe('internal_gap');
+    expect(aiSlots).toHaveLength(5);
+
+    const primaryRow = diagnostics.cleanRows.find(r => r.status === 'paired_primary');
+    expect(primaryRow).toBeDefined();
+    expect(primaryRow!.removedDuplicateJoints).toHaveLength(1);
   });
 });
