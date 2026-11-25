@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { View, StyleSheet, Image } from 'react-native';
+import React, { useState } from 'react';
+import { View, StyleSheet, Image, Text } from 'react-native';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, { useSharedValue, useAnimatedStyle } from 'react-native-reanimated';
 import { Detection } from '../../domain/entities/Detection';
@@ -8,8 +8,7 @@ import {
   encontrarMarcadorNoToque,
   normalizarToque,
 } from '../../core/utils/marcadores';
-import { calcularTamanhoMarcador } from '../../core/ai/markerScale';
-
+import { calcularTamanhoMarcadorProgressivo } from '../../core/ai/markerScale';
 
 interface DetectionOverlayProps {
   uri: string;
@@ -30,6 +29,8 @@ const COLOR_MAP: Record<string, string> = {
   'manual': '#AF52DE',
 };
 
+/** Cor exclusiva para objetos não detectados pela IA e preditos geometricamente pelo algoritmo. */
+const PREDICTED_ALGO_COLOR = '#00E5FF';
 const DEFAULT_COLOR = '#FFD700';
 
 export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
@@ -39,8 +40,6 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   onRemoverMarcador,
   cameraPitch,
 }) => {
-  // POS-S3-13: tamanho do ponto central depende da inclinação do celular
-  const markerSize = useMemo(() => calcularTamanhoMarcador(cameraPitch), [cameraPitch]);
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
   const [imgLayout, setImgLayout] = useState({ width: 0, height: 0 });
@@ -62,7 +61,7 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   const scaleX = imgLayout.width > 0 ? imgLayout.width : 400;
   const scaleY = imgLayout.height > 0 ? imgLayout.height : 400;
 
-  // Toque simples: remove o marcador sob o dedo ou, em área vazia, adiciona um novo.
+  // Toque simples: remove o número sob o dedo ou, em área vazia, adiciona um novo.
   // Race com o pinch: se dois dedos entram e o zoom ativa, o toque é cancelado.
   const tapGesture = Gesture.Tap()
     .runOnJS(true)
@@ -72,7 +71,6 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
       if (!success) {
         return;
       }
-      // Com zoom, o mesmo dedo cobre menos pixels da imagem: reduz o raio de acerto.
       const raio = RAIO_TOQUE_PX / Math.max(scale.value, 1);
       const indice = encontrarMarcadorNoToque(detections, e.x, e.y, scaleX, scaleY, raio);
       if (indice >= 0) {
@@ -89,43 +87,108 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
 
   return (
     <GestureDetector gesture={gesture}>
-      <Animated.View 
+      <Animated.View
         style={[styles.container, animatedStyle]}
         onLayout={(e) => {
-          setImgLayout({ 
-            width: e.nativeEvent.layout.width, 
-            height: e.nativeEvent.layout.height 
+          setImgLayout({
+            width: e.nativeEvent.layout.width,
+            height: e.nativeEvent.layout.height,
           });
         }}
       >
-        <Image 
-          source={{ uri }} 
-          style={StyleSheet.absoluteFill} 
+        <Image
+          source={{ uri }}
+          style={StyleSheet.absoluteFill}
           resizeMode="contain"
         />
-        
-        {/* Camada exclusiva para os marcadores coloridos, acima da imagem */}
-        <View style={StyleSheet.absoluteFill}>
+
+        {/* Camada de linhas guia (a partir das boxes invisíveis) e números escalados por profundidade */}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {detections.map((det, index) => {
-            const color = COLOR_MAP[det.label] || DEFAULT_COLOR;
-            const centerX = (det.box.x + det.box.width / 2) * scaleX;
-            const centerY = (det.box.y + det.box.height / 2) * scaleY;
+            const color = det.predictedCenter
+              ? PREDICTED_ALGO_COLOR
+              : COLOR_MAP[det.label] || DEFAULT_COLOR;
+            const centerNormX = det.box.x + det.box.width / 2;
+            const centerNormY = det.box.y + det.box.height / 2;
+            const centerX = centerNormX * scaleX;
+            const centerY = centerNormY * scaleY;
+
+            const fontSize = calcularTamanhoMarcadorProgressivo(centerNormY, cameraPitch);
+            const lineThickness = Math.max(1, Math.round(fontSize / 7));
+            const dotSize = Math.max(3, Math.round(fontSize * 0.42));
+            const pillHeight = Math.round(fontSize * 1.15);
+            const pillMinWidth = Math.round(fontSize * 1.35);
+
+            const anchors =
+              det.guideFrom && det.guideFrom.length > 0
+                ? det.guideFrom
+                : [{ x: det.box.x, y: det.box.y }];
 
             return (
-              <View
-                key={index}
-                style={[
-                  styles.detectionMarker,
-                  {
-                    width: markerSize,
-                    height: markerSize,
-                    borderRadius: markerSize / 2,
-                    left: centerX - markerSize / 2,
-                    top: centerY - markerSize / 2,
-                    backgroundColor: color,
-                  }
-                ]}
-              />
+              <React.Fragment key={index}>
+                {anchors.map((anchor, aIdx) => {
+                  const ax = anchor.x * scaleX;
+                  const ay = anchor.y * scaleY;
+                  const dx = centerX - ax;
+                  const dy = centerY - ay;
+                  const length = Math.hypot(dx, dy);
+                  const angleRad = Math.atan2(dy, dx);
+                  const midX = (ax + centerX) / 2;
+                  const midY = (ay + centerY) / 2;
+
+                  return (
+                    <React.Fragment key={`g-${index}-${aIdx}`}>
+                      <View
+                        style={[
+                          styles.anchorDot,
+                          {
+                            width: dotSize,
+                            height: dotSize,
+                            borderRadius: dotSize / 2,
+                            left: ax - dotSize / 2,
+                            top: ay - dotSize / 2,
+                            backgroundColor: color,
+                          },
+                        ]}
+                      />
+                      {length >= 2 && (
+                        <View
+                          style={[
+                            styles.guideLine,
+                            {
+                              width: length,
+                              height: lineThickness,
+                              left: midX - length / 2,
+                              top: midY - lineThickness / 2,
+                              backgroundColor: color,
+                              transform: [{ rotate: `${angleRad}rad` }],
+                            },
+                          ]}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+
+                <View
+                  style={[
+                    styles.numberBadge,
+                    {
+                      height: pillHeight,
+                      minWidth: pillMinWidth,
+                      borderRadius: pillHeight / 2,
+                      paddingHorizontal: Math.max(1, Math.round(fontSize * 0.18)),
+                      left: centerX - pillMinWidth / 2,
+                      top: centerY - pillHeight / 2,
+                      borderColor: color,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.numberText, { fontSize, lineHeight: Math.round(fontSize * 1.1) }]}>
+                    {index + 1}
+                  </Text>
+                </View>
+              </React.Fragment>
             );
           })}
         </View>
@@ -137,16 +200,32 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
 const styles = StyleSheet.create({
   container: {
     width: '100%',
-    aspectRatio: 1, 
+    aspectRatio: 1,
     backgroundColor: '#000',
     overflow: 'hidden',
     borderRadius: 8,
   },
-  detectionMarker: {
+  anchorDot: {
     position: 'absolute',
-    borderWidth: 2,
-    borderColor: '#fff',
-    zIndex: 999, 
+    zIndex: 992,
+  },
+  guideLine: {
+    position: 'absolute',
+    opacity: 0.9,
+    zIndex: 990,
+  },
+  numberBadge: {
+    position: 'absolute',
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 999,
     elevation: 10,
-  }
+  },
+  numberText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    textAlign: 'center',
+  },
 });

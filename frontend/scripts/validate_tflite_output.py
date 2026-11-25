@@ -36,7 +36,7 @@ def load_image(image_path: str, input_size: int = 640) -> np.ndarray:
     if not os.path.exists(image_path):
         raise FileNotFoundError(f"Imagem não encontrada: {image_path}")
 
-    img = cv2.imread(image_path)
+    img = cv2.imdecode(np.fromfile(image_path, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError(f"Não foi possível ler a imagem: {image_path}")
 

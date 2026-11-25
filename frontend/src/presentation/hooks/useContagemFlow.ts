@@ -15,7 +15,7 @@ type State =
   | {status: 'done'; resultado: ResultadoContagem}
   | {status: 'error'; message: string};
 
-export function useContagemFlow(imageUri: string) {
+export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [confirmado, setConfirmado] = useState(0);
   const [justificativa, setJustificativa] = useState('');
@@ -52,7 +52,7 @@ export function useContagemFlow(imageUri: string) {
     setState({status: 'processing'});
     setDetections([]);
     container.contarObjetos
-      .execute(imageUri)
+      .execute(imageUri, cameraPitch)
       .then(resultado => {
         if (cancelled) {
           return;
@@ -65,7 +65,7 @@ export function useContagemFlow(imageUri: string) {
     return () => {
       cancelled = true;
     };
-  }, [imageUri]);
+  }, [imageUri, cameraPitch]);
 
   const ajustar = useCallback((delta: number) => setConfirmado(v => Math.max(0, v + delta)), []);
 
@@ -89,7 +89,7 @@ export function useContagemFlow(imageUri: string) {
   const excedeLimiteManual = regra.bloquearExcessoEdicao && divergenciaPercentual > regra.limiteEdicaoManualPct;
   const foraDoHorario = !estaDentroHorarioPermitido(regra);
 
-  const salvar = useCallback(async (cameraPitch?: number | null, cameraRoll?: number | null, latitude?: number | null,
+  const salvar = useCallback(async (pitchCaptura?: number | null, cameraRoll?: number | null, latitude?: number | null,
     longitude?: number | null, endereco?: string | null) => {
     if (state.status !== 'done') {
       return;
@@ -116,7 +116,7 @@ export function useContagemFlow(imageUri: string) {
         resultado: state.resultado,
         totalConfirmado: confirmado,
         justificativa: justificativa.trim() || undefined,
-        cameraPitch,
+        cameraPitch: pitchCaptura,
         cameraRoll,
         latitude,
         longitude,

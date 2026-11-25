@@ -51,7 +51,7 @@ export function normalizarToque(
   return {x, y};
 }
 
-/** Marcador adicionado à mão (falso negativo), centrado em (x, y) normalizados. */
+/** Marcador adicionado à mão (falso negativo), centrado em (x, y) normalizados com âncora de linha guia. */
 export function criarMarcadorManual(x: number, y: number): Detection {
   return {
     box: {
@@ -63,5 +63,11 @@ export function criarMarcadorManual(x: number, y: number): Detection {
     score: 1,
     classId: -1,
     label: 'manual',
+    guideFrom: [
+      {
+        x: Math.max(0.01, x - 0.025),
+        y: Math.max(0.01, y - 0.015),
+      },
+    ],
   };
 }

@@ -32,9 +32,10 @@ export class YoloDetector implements ObjectDetector {
         finalSource = assetInfo.uri;
       } else if (Platform.OS === 'android') {
         const destPath = `${RNFS.DocumentDirectoryPath}/yolo.tflite`;
-        if (!(await RNFS.exists(destPath))) {
-          await RNFS.copyFileAssets('yolo.tflite', destPath);
+        if (await RNFS.exists(destPath)) {
+          await RNFS.unlink(destPath);
         }
+        await RNFS.copyFileAssets('yolo.tflite', destPath);
         finalSource = `file://${destPath}`;
       } else {
         // iOS release: passa o require diretamente para a react-native-fast-tflite

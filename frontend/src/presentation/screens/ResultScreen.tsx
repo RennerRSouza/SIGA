@@ -39,7 +39,7 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     adicionarMarcador,
     removerMarcador,
-  } = useContagemFlow(imageUri);
+  } = useContagemFlow(imageUri, cameraPitch);
 
   const onSalvar = async () => {
     if (foraDoHorario) {
@@ -124,7 +124,7 @@ export function ResultScreen({ route, navigation }: Props) {
           />
         </View>
         <Text style={styles.muted}>
-          Toque em um ponto para removê-lo ou em uma área vazia para adicionar.
+          Toque em um número para removê-lo ou em uma área vazia para adicionar.
         </Text>
         <Text style={styles.label}>Ajuste manual da contagem total:</Text>
         <View style={styles.row}>

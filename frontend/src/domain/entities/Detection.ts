@@ -6,9 +6,19 @@ export interface BoundingBox {
   height: number;
 }
 
+export interface GuideAnchor {
+  /** Centro (x, y) normalizado [0,1] da box invisível de origem da linha guia. */
+  x: number;
+  y: number;
+}
+
 export interface Detection {
   box: BoundingBox;
   score: number;
   classId: number;
   label: string;
+  /** Âncoras das boxes invisíveis de onde partem as linhas guia até o centro do objeto inteiro. */
+  guideFrom?: GuideAnchor[];
+  /** Indica se o centro foi predito a partir de uma única junta usando o corredor do par de filas. */
+  predictedCenter?: boolean;
 }
