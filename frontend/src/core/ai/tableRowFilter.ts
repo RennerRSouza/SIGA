@@ -684,8 +684,8 @@ function identificarFilasTableJointDetalhado(
   const maxRowLen = mergedClusters.reduce((m, c) => Math.max(m, c.length), 0);
   let finalClusters: ProjectedJoint[][];
   const discardedClusters: ProjectedJoint[][] = [];
-  if (maxRowLen >= 6) {
-    const minValidLen = Math.max(3, Math.round(maxRowLen * 0.28));
+  if (maxRowLen >= 4) {
+    const minValidLen = maxRowLen >= 6 ? Math.max(3, Math.round(maxRowLen * 0.28)) : 2;
     const major = mergedClusters.filter(c => c.length >= minValidLen);
     const minor = mergedClusters.filter(c => c.length < minValidLen);
 
@@ -1153,11 +1153,8 @@ export function parearFilasDeMesas(
   const effectiveMinPairWidth = isVerticalOrientation
     ? cfg.minPairWidthBase
     : Math.min(cfg.minPairWidthBase, 0.028);
-  const medL = jointExtents?.medL ?? 0.025;
   const medT = jointExtents?.medT ?? 0.025;
-  const effectiveMaxPairWidth = Math.min(0.85, Math.max(cfg.maxPairWidthBase, medT * 4.2));
-  const isSingleFrontJointShelfScene =
-    !isVerticalOrientation && rows.length >= 3 && medT > medL * 1.6;
+  const effectiveMaxPairWidth = Math.min(0.95, Math.max(cfg.maxPairWidthBase, medT * 4.8));
 
   const candidates: Array<EdgeCandidate | null> = [];
   for (let i = 0; i < rows.length - 1; i++) {
@@ -1170,12 +1167,6 @@ export function parearFilasDeMesas(
       normWidth > effectiveMaxPairWidth ||
       hasForeignObjectBetween(rA, rB, foreignProj)
     ) {
-      candidates.push(null);
-      continue;
-    }
-
-    // Bloqueia pareamento entre prateleiras horizontais distintas em vistas frontais de 1 junta/mesa
-    if (isSingleFrontJointShelfScene && normWidth > medT * 1.4) {
       candidates.push(null);
       continue;
     }

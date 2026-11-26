@@ -373,4 +373,51 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     expect(assumedSlot?.screwVerified).toBe(true);
     expect(assumedSlot?.cx).toBeCloseTo(0.41, 1);
   });
+
+  it('absorve ponta superior com leve desvio lateral no Caso 1 evitando 6a contagem duplicada', () => {
+    const pitch = 75;
+    const ys = [0.88, 0.67, 0.46, 0.25, 0.06];
+    const dets: Detection[] = [];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      dets.push({box: {x: 0.22 - 0.095, y: y - 0.065, width: 0.19, height: 0.13}, score: 0.9, classId: 3, label: 'table_joint'});
+      const rx = i === 4 ? 0.84 : 0.78; // 5a junta direita desviada ~0.06
+      dets.push({box: {x: rx - 0.095, y: y - 0.065, width: 0.19, height: 0.13}, score: 0.6, classId: 3, label: 'table_joint'});
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(detections).toHaveLength(5);
+  });
+
+  it('pareia R0+R1 em mesas horizontais em pé descartando fila de menor contagem (Caso 2)', () => {
+    const pitch = 75;
+    const dets: Detection[] = [];
+    // R0: 13 juntas em y=0.11
+    for (let i = 0; i < 13; i++) {
+      const x = 0.06 + i * 0.072;
+      dets.push({box: {x: x - 0.035, y: 0.11 - 0.0875, width: 0.07, height: 0.175}, score: 0.85, classId: 3, label: 'table_joint'});
+    }
+    // R1: 14 juntas em y=0.61 (par de R0)
+    for (let i = 0; i < 14; i++) {
+      const x = 0.045 + i * 0.072;
+      dets.push({box: {x: x - 0.035, y: 0.61 - 0.0875, width: 0.07, height: 0.175}, score: 0.88, classId: 3, label: 'table_joint'});
+    }
+    // R2: 14 juntas em y=0.92 (fileira inferior sem par visível abaixo)
+    for (let i = 0; i < 14; i++) {
+      const x = 0.045 + i * 0.072;
+      dets.push({box: {x: x - 0.035, y: 0.92 - 0.0875, width: 0.07, height: 0.175}, score: 0.90, classId: 3, label: 'table_joint'});
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.cleanRowCount).toBe(3);
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.pairs[0].rowLId).toBe(0);
+    expect(diagnostics.pairs[0].rowRId).toBe(1);
+    expect(diagnostics.pairs[0].primaryRowId).toBe(1);
+    expect(diagnostics.unpairedRows).toHaveLength(1);
+    expect(diagnostics.unpairedRows[0].rowId).toBe(2);
+    expect(detections).toHaveLength(28);
+  });
 });
