@@ -152,6 +152,13 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
           />
         </View>
         <View style={styles.toggleRow}>
+          <Text style={styles.toggleLabel}>Validar assumidos por parafuso</Text>
+          <Switch
+            value={options.enableScrewVerification}
+            onValueChange={v => onChange({ enableScrewVerification: v })}
+          />
+        </View>
+        <View style={styles.toggleRow}>
           <Text style={styles.toggleLabel}>Padding cinza 114 (padrão YOLO)</Text>
           <Switch
             value={options.letterboxGray114}

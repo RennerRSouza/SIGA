@@ -1,5 +1,7 @@
 import {Detection} from '../entities/Detection';
 import {ObjectDetector} from '../repositories/ObjectDetector';
+import {decodeImageRgbaForSahi} from '../../core/ai/imagePreprocess';
+import {ImageRgbaBuffer} from '../../core/ai/screwScanner';
 import {
   TableRowFilterDiagnostics,
   filtrarEParearDeteccoesComDiagnostico,
@@ -53,7 +55,19 @@ export class ContarObjetos {
     let assumedNoAiCount = 0;
 
     if (opts.enableRowFilter) {
-      const res = filtrarEParearDeteccoesComDiagnostico(detectionsVisiveis, {cameraPitch});
+      let imageRgba: ImageRgbaBuffer | undefined;
+      if (opts.enableScrewVerification) {
+        try {
+          imageRgba = await decodeImageRgbaForSahi(imageUri, 512);
+        } catch {
+          imageRgba = undefined;
+        }
+      }
+      const res = filtrarEParearDeteccoesComDiagnostico(detectionsVisiveis, {
+        cameraPitch,
+        imageRgba,
+        enableScrewVerification: opts.enableScrewVerification,
+      });
       detections = res.detections;
       diagnostics = res.diagnostics;
       assumedNoAiCount = res.diagnostics.counts.assumedNoAiTables;

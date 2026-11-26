@@ -18,6 +18,7 @@ export interface DevAnalysisOptions {
   iouThreshold: number;
   letterboxGray114: boolean;
   enableRowFilter: boolean;
+  enableScrewVerification: boolean;
   showRawBoxes: boolean;
   showRowDiagnostics: boolean;
 }
@@ -58,6 +59,7 @@ export const DEFAULT_DEV_ANALYSIS_OPTIONS: DevAnalysisOptions = {
   iouThreshold: 0.45,
   letterboxGray114: false,
   enableRowFilter: true,
+  enableScrewVerification: true,
   showRawBoxes: false,
   showRowDiagnostics: false,
 };

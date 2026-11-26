@@ -255,4 +255,122 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     expect(primaryRow).toBeDefined();
     expect(primaryRow!.removedDuplicateJoints).toHaveLength(1);
   });
+
+  it('não explode assumed_no_ai em pilhas próximas com caixas grandes e pareia lados largos (Caso 1)', () => {
+    const pitch = 75;
+    const ys = [0.88, 0.67, 0.46, 0.25, 0.06]; // dl ~ 0.21, 5 mesas empilhadas
+    const dets: Detection[] = [];
+    for (const y of ys) {
+      // Boxes grandes (0.19 x 0.13) e lados em x=0.22 e x=0.78 (dt = 0.56)
+      dets.push({box: {x: 0.22 - 0.095, y: y - 0.065, width: 0.19, height: 0.13}, score: 0.9, classId: 3, label: 'table_joint'});
+      dets.push({box: {x: 0.78 - 0.095, y: y - 0.065, width: 0.19, height: 0.13}, score: 0.9, classId: 3, label: 'table_joint'});
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(diagnostics.counts.assumedNoAiTables).toBe(0);
+    expect(detections).toHaveLength(5);
+    for (const d of detections) {
+      expect(d.box.x + d.box.width / 2).toBeCloseTo(0.5, 1);
+    }
+  });
+
+  it('funde filas paralelas coladas na mesma borda evitando dupla contagem (Caso 4)', () => {
+    const pitch = 75;
+    const ysMain = [0.88, 0.78, 0.68, 0.58, 0.48, 0.38];
+    const dets: Detection[] = [];
+    for (const y of ysMain) {
+      // Lado direito da coluna em x=0.80
+      dets.push(makeDet(0.80, y, 'table_joint', 0.9, 0.10));
+      // Lado esquerdo da coluna dividido entre x=0.57 e x=0.53 (dt=0.04 < metade de 0.10)
+      dets.push(makeDet(0.57, y, 'table_joint', 0.9, 0.10));
+    }
+    // 2 pontos ligeiramente deslocados na mesma borda esquerda (dt = 0.042)
+    dets.push(makeDet(0.528, 0.78, 'table_joint', 0.7, 0.10));
+    dets.push(makeDet(0.528, 0.28, 'table_joint', 0.72, 0.10));
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.cleanRowCount).toBe(2);
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(detections).toHaveLength(7);
+  });
+
+  it('não pareia fila principal com ponto isolado sem sobreposição longitudinal e reabsorve continuação colinear no topo', () => {
+    const pitch = 75;
+    const ys = [0.88, 0.78, 0.68, 0.58, 0.48, 0.38, 0.28];
+    const dets: Detection[] = [];
+    for (const y of ys) {
+      dets.push(makeDet(0.30, y, 'table_joint', 0.9, 0.06));
+      dets.push(makeDet(0.55, y, 'table_joint', 0.9, 0.06));
+    }
+    // Ponto colinear no topo de R1 (l ~ 0.19) que antes virava micro-fila descartada ou par espúrio
+    dets.push(makeDet(0.565, 0.19, 'table_joint', 0.55, 0.06));
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.discardedMicroRows).toHaveLength(0);
+    expect(detections).toHaveLength(8);
+  });
+
+  it('valida assumidos via scanner de parafuso cinza-brilhante: aceita/faz snap quando há parafuso e rejeita madeira vazia ou duplicata', () => {
+    const pitch = 75;
+    // Madeira escura 200x200 (R=70,G=45,B=30)
+    const w = 200;
+    const h = 200;
+    const data = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      data[i * 4] = 70;
+      data[i * 4 + 1] = 45;
+      data[i * 4 + 2] = 30;
+      data[i * 4 + 3] = 255;
+    }
+    const paintScrew = (cxN: number, cyN: number) => {
+      const cx = Math.round(cxN * w);
+      const cy = Math.round(cyN * h);
+      for (let py = cy - 3; py <= cy + 3; py++) {
+        for (let px = cx - 3; px <= cx + 3; px++) {
+          if ((px - cx) ** 2 + (py - cy) ** 2 <= 9 && px >= 0 && py >= 0 && px < w && py < h) {
+            const idx = (py * w + px) * 4;
+            data[idx] = 220;
+            data[idx + 1] = 222;
+            data[idx + 2] = 225;
+          }
+        }
+      }
+    };
+
+    // 6 mesas em ys=[0.86, 0.77, 0.68, 0.59, 0.50, 0.41]; omitimos i=2 e i=4 da IA.
+    // Só pintamos parafuso em i=2 (0.41, 0.68); i=4 (0.40, 0.50) fica madeira vazia!
+    const ys = [0.86, 0.77, 0.68, 0.59, 0.50, 0.41];
+    const dets: Detection[] = [];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      if (i !== 2 && i !== 4) {
+        paintScrew(0.40, y);
+        paintScrew(0.60, y);
+        dets.push(makeDet(0.40, y, 'table_joint', 0.92, 0.04));
+        dets.push(makeDet(0.60, y, 'table_joint', 0.90, 0.04));
+      }
+    }
+    paintScrew(0.41, 0.68); // parafuso real em i=2 (levemente deslocado para testar snap)
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {
+      cameraPitch: pitch,
+      imageRgba: {data, width: w, height: h},
+      enableScrewVerification: true,
+    });
+
+    // 4 reais + 1 assumido com parafuso (i=2); i=4 rejeitado por no_screw_found
+    expect(detections).toHaveLength(5);
+    expect(diagnostics.counts.aiDetectedTables).toBe(4);
+    expect(diagnostics.counts.assumedNoAiTables).toBe(1);
+    expect(diagnostics.rejectedAssumedSlots).toHaveLength(1);
+    expect(diagnostics.rejectedAssumedSlots[0].rejectReason).toBe('no_screw_found');
+
+    const assumedSlot = diagnostics.pairs[0].slots.find(s => s.source === 'assumed_no_ai');
+    expect(assumedSlot?.screwVerified).toBe(true);
+    expect(assumedSlot?.cx).toBeCloseTo(0.41, 1);
+  });
 });
