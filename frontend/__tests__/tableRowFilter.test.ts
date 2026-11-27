@@ -420,4 +420,224 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     expect(diagnostics.unpairedRows[0].rowId).toBe(2);
     expect(detections).toHaveLength(28);
   });
+
+  it('preserva mesas reais comprimidas no fundo (y < 0.4) e remove apenas duplicatas reais', () => {
+    const pitch = 75;
+    const ys = [
+      0.48, 0.46, 0.44, 0.42, 0.40, 0.38, 0.36, 0.342, 0.325, 0.31, 0.296, 0.283, 0.271, 0.26, 0.25,
+      0.24, 0.231, 0.222, 0.213, 0.205, 0.197, 0.189,
+    ];
+    const dets: Detection[] = [];
+    for (const y of ys) {
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      const hw = 0.095 * s;
+      const boxH = 0.012 + 0.012 * ((y - 0.18) / 0.30);
+      dets.push({
+        box: {x: 0.5 - hw - 0.02, y: y - boxH / 2, width: 0.04, height: boxH},
+        score: 0.85,
+        classId: 3,
+        label: 'table_joint',
+      });
+      dets.push({
+        box: {x: 0.5 + hw - 0.02, y: y - boxH / 2, width: 0.04, height: boxH},
+        score: 0.82,
+        classId: 3,
+        label: 'table_joint',
+      });
+    }
+    // Duas duplicatas reais (dl = 0.003) na fila esquerda
+    const dupYs = [0.253, 0.397];
+    for (const dy of dupYs) {
+      const s = calcularEscalaProfundidade3D(dy, pitch);
+      const hw = 0.095 * s;
+      dets.push({
+        box: {x: 0.5 - hw - 0.02, y: dy - 0.007, width: 0.04, height: 0.014},
+        score: 0.4,
+        classId: 3,
+        label: 'table_joint',
+      });
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(detections).toHaveLength(ys.length);
+    const primary = diagnostics.cleanRows.find(r => r.status === 'paired_primary');
+    expect(primary?.removedDuplicateJoints).toHaveLength(2);
+  });
+
+  it('preserva juntas em perspectiva oblíqua (~225°) com caixas largas e funde fragmentos ponta-a-ponta', () => {
+    const pitch = 75;
+    const dets: Detection[] = [];
+    // Três colunas ou par oblíquo a 45°: uL ~ (-0.707, -0.707), caixas achatadas (w=0.046, h=0.016)
+    const steps = 12;
+    for (let i = 0; i < steps; i++) {
+      // Pula gap pequeno no meio do trilho esquerdo para testar fusão ponta-a-ponta com leve curvatura
+      const tCurv = i >= 6 ? 0.014 : 0;
+      const baseCx = 0.72 - i * 0.026;
+      const baseCy = 0.72 - i * 0.026;
+      // Trilho esquerdo
+      dets.push({
+        box: {x: baseCx - 0.07 + tCurv - 0.023, y: baseCy + 0.07 - tCurv - 0.008, width: 0.046, height: 0.016},
+        score: 0.85,
+        classId: 3,
+        label: 'table_joint',
+      });
+      // Trilho direito
+      dets.push({
+        box: {x: baseCx + 0.07 - 0.023, y: baseCy - 0.07 - 0.008, width: 0.046, height: 0.016},
+        score: 0.84,
+        classId: 3,
+        label: 'table_joint',
+      });
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(detections).toHaveLength(steps);
+  });
+
+  it('desduplica Black-Fold-Table deslocada por SAHI preservando mesas pretas consecutivas empilhadas', () => {
+    const pitch = 75;
+    const dets: Detection[] = [];
+    const ys = [0.20, 0.214, 0.228, 0.242, 0.256];
+    for (const y of ys) {
+      dets.push({
+        box: {x: 0.75 - 0.06, y: y - 0.0055, width: 0.12, height: 0.011},
+        score: 0.9,
+        classId: 0,
+        label: 'Black-Fold-Table',
+      });
+    }
+    // Duplicata SAHI da mesa y=0.228 deslocada em X (dx=0.020) e pequeno dy (0.0036)
+    dets.push({
+      box: {x: 0.77 - 0.06, y: 0.2316 - 0.0055, width: 0.12, height: 0.011},
+      score: 0.65,
+      classId: 0,
+      label: 'Black-Fold-Table',
+    });
+
+    const out = filtrarEParearDeteccoes(dets, {cameraPitch: pitch});
+    expect(out.filter(d => d.label === 'Black-Fold-Table')).toHaveLength(ys.length);
+  });
+
+  it('descarta ruído intersticial entre filas longas sem quebrar pareamento e funde sub-filas cruzadas na mesma borda', () => {
+    const pitch = 75;
+    const dets: Detection[] = [];
+    for (let i = 0; i < 22; i++) {
+      const y = 0.90 - i * 0.032;
+      dets.push(makeDet(0.25, y, 'table_joint', 0.9, 0.03));
+      dets.push(makeDet(0.42, y, 'table_joint', 0.88, 0.03));
+      // Adiciona alguns pontos de sub-fila cruzada colada na borda direita (x=0.435->0.405)
+      if (i % 3 === 0) {
+        const crossX = 0.435 - (i / 21) * 0.03;
+        dets.push(makeDet(crossX, y + 0.002, 'table_joint', 0.65, 0.03));
+      }
+    }
+    // Ruído intersticial de 4 juntas no meio das duas filas (x=0.335) — não deve quebrar DP
+    for (let i = 0; i < 4; i++) {
+      const y = 0.72 - i * 0.055;
+      dets.push(makeDet(0.335, y, 'table_joint', 0.55, 0.03));
+    }
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.cleanRowCount).toBe(2);
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(diagnostics.discardedMicroRows.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('aceita e faz snap em lacuna de pilha apertada (passo < 0.02) sem rejeição falsa por cross_row_overlap ou duplicate_screw', () => {
+    const pitch = 75;
+    const w = 240;
+    const h = 240;
+    const data = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      data[i * 4] = 65;
+      data[i * 4 + 1] = 42;
+      data[i * 4 + 2] = 28;
+      data[i * 4 + 3] = 255;
+    }
+    const paintScrew = (cxN: number, cyN: number) => {
+      const cx = Math.round(cxN * w);
+      const cy = Math.round(cyN * h);
+      for (let py = cy - 2; py <= cy + 2; py++) {
+        for (let px = cx - 2; px <= cx + 2; px++) {
+          if (px >= 0 && py >= 0 && px < w && py < h) {
+            const idx = (py * w + px) * 4;
+            data[idx] = 220;
+            data[idx + 1] = 222;
+            data[idx + 2] = 225;
+          }
+        }
+      }
+    };
+
+    const ys = [0.60, 0.586, 0.572, 0.558, 0.544, 0.530, 0.516];
+    const dets: Detection[] = [];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      if (i !== 3) {
+        paintScrew(0.42, y);
+        paintScrew(0.58, y);
+        dets.push({box: {x: 0.42 - 0.02, y: y - 0.007, width: 0.04, height: 0.014}, score: 0.9, classId: 3, label: 'table_joint'});
+        dets.push({box: {x: 0.58 - 0.02, y: y - 0.007, width: 0.04, height: 0.014}, score: 0.88, classId: 3, label: 'table_joint'});
+      }
+    }
+    // Parafuso real na lacuna i=3 (0.422, 0.558)
+    paintScrew(0.422, 0.558);
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {
+      cameraPitch: pitch,
+      imageRgba: {data, width: w, height: h},
+      enableScrewVerification: true,
+    });
+
+    expect(detections).toHaveLength(ys.length);
+    expect(diagnostics.counts.assumedNoAiTables).toBe(1);
+    expect(diagnostics.rejectedAssumedSlots).toHaveLength(0);
+  });
+
+  it('projeta fila unpaired perto da borda consistentemente para o lado oposto da fila pareada sem inverter no meio da coluna', () => {
+    const pitch = 75;
+    const ys = [0.90, 0.80, 0.70, 0.60, 0.50, 0.40, 0.30, 0.20];
+    const dets: Detection[] = [];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      // Coluna pareada à direita (x = 0.46 e x = 0.78, largura 0.32*s, 8 juntas cada)
+      dets.push(makeDet(0.62 - 0.16 * s, y, 'table_joint', 0.9));
+      dets.push(makeDet(0.62 + 0.16 * s, y, 'table_joint', 0.9));
+      // Fila unpaired à esquerda perto da borda (6 juntas, x = 0.18..0.24): centro deve ir SEMPRE para a esquerda (< cx)
+      if (i < 6) {
+        dets.push(makeDet(0.16 + 0.08 * (1 - s), y, 'table_joint', 0.88));
+      }
+    }
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(1);
+    expect(diagnostics.unpairedRows[0].slots).toHaveLength(6);
+    for (const slot of diagnostics.unpairedRows[0].slots) {
+      expect(slot.centerX).toBeLessThan(slot.cx);
+    }
+  });
+
+  it('desduplica fatias finas contidas e sobreposições SAHI finas em Black-Fold-Table preservando empilhamento alto real', () => {
+    const pitch = 75;
+    const dets: Detection[] = [
+      // Pilha rasa (h <= 0.022) com duplicata SAHI fina (ovY >= 0.44, ovX >= 0.80)
+      {box: {x: 0.70, y: 0.30, width: 0.16, height: 0.016}, score: 0.85, classId: 0, label: 'Black-Fold-Table'},
+      {box: {x: 0.702, y: 0.308, width: 0.16, height: 0.016}, score: 0.45, classId: 0, label: 'Black-Fold-Table'},
+      {box: {x: 0.70, y: 0.33, width: 0.16, height: 0.016}, score: 0.88, classId: 0, label: 'Black-Fold-Table'},
+      // Pilha alta real (h = 0.034, dy = 0.018 > minDistL, ovY = 0.47) + 1 fatia fina contida (h = 0.010, ovY = 1.0)
+      {box: {x: 0.20, y: 0.50, width: 0.24, height: 0.034}, score: 0.9, classId: 0, label: 'Black-Fold-Table'},
+      {box: {x: 0.20, y: 0.518, width: 0.24, height: 0.034}, score: 0.87, classId: 0, label: 'Black-Fold-Table'},
+      {box: {x: 0.201, y: 0.510, width: 0.24, height: 0.010}, score: 0.42, classId: 0, label: 'Black-Fold-Table'},
+    ];
+
+    const out = filtrarEParearDeteccoes(dets, {cameraPitch: pitch});
+    expect(out.filter(d => d.label === 'Black-Fold-Table')).toHaveLength(4);
+  });
 });
