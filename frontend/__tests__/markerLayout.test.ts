@@ -20,12 +20,14 @@ const makePairedTable = (
   predictedCenter: false,
 });
 
-describe('markerLayout (zigzag anti-sobreposição)', () => {
-  it('organiza pilha vertical densa em zigzag dentro do corredor físico reduzindo sobreposições >75%', () => {
+describe('markerLayout (linha reta + (esquerda) || (direita) compacto)', () => {
+  it('mantém itens folgados na linha reta central e abre apenas o trecho denso em (esquerda) || (direita) sem inversão de ordem', () => {
     const pitch = 75;
+    // Primeiros 5 itens na frente bem espaçados (~0.045 -> 43px > pillH); últimos 17 no fundo densos (~0.008..0.014)
     const ys = [
-      0.52, 0.49, 0.46, 0.43, 0.40, 0.37, 0.34, 0.315, 0.295, 0.275, 0.258, 0.242, 0.228, 0.215,
-      0.203, 0.192, 0.182, 0.172, 0.163, 0.154, 0.145, 0.137,
+      0.86, 0.80, 0.74, 0.68, 0.62,
+      0.42, 0.405, 0.391, 0.378, 0.366, 0.355, 0.344, 0.334, 0.324, 0.314, 0.304, 0.295, 0.286,
+      0.277, 0.268, 0.259, 0.250,
     ];
     const dets: Detection[] = ys.map(y => {
       const s = calcularEscalaProfundidade3D(y, pitch);
@@ -38,7 +40,7 @@ describe('markerLayout (zigzag anti-sobreposição)', () => {
       cameraPitch: pitch,
       mode: 'straight',
     });
-    const zigzag = computeMarkerLayout(dets, {
+    const layout = computeMarkerLayout(dets, {
       canvasWidth: 720,
       canvasHeight: 960,
       cameraPitch: pitch,
@@ -46,20 +48,31 @@ describe('markerLayout (zigzag anti-sobreposição)', () => {
     });
 
     const straightStats = computeBadgeOverlapStats(straight, 720, 960);
-    const zigzagStats = computeBadgeOverlapStats(zigzag, 720, 960);
+    const zigzagStats = computeBadgeOverlapStats(layout, 720, 960);
 
     expect(straightStats.overlappingPairs).toBeGreaterThan(8);
-    expect(zigzagStats.overlappingPairs).toBeLessThanOrEqual(
-      Math.floor(straightStats.overlappingPairs * 0.25),
-    );
     expect(zigzagStats.overlappingPairs).toBe(0);
 
-    for (const item of zigzag) {
-      expect(Math.abs(item.badgeX - item.objectX)).toBeLessThanOrEqual(0.48 * item.corridorW + 0.01);
+    // Primeiros itens folgados ficam exatamente na linha reta central (lane=0)
+    for (let i = 0; i < 4; i++) {
+      expect(layout[i].lane).toBe(0);
+      expect(layout[i].badgeX).toBeCloseTo(layout[i].objectX, 3);
+    }
+
+    // Trecho denso alterna apenas em 2 faixas coladas (-1 e +1), sem deriva ampla nem inversão vertical
+    const denseSlice = layout.slice(6);
+    expect(new Set(denseSlice.map(it => it.lane))).toEqual(new Set([-1, 1]));
+    for (const item of layout) {
+      expect(Math.abs(item.badgeX - item.objectX) * 720).toBeLessThanOrEqual(
+        item.pillWidthPx * 1.4,
+      );
+    }
+    for (let i = 1; i < layout.length; i++) {
+      expect(layout[i].badgeY).toBeLessThanOrEqual(layout[i - 1].badgeY);
     }
   });
 
-  it('desloca no eixo transversal oblíquo uT em pilhas inclinadas a ~45°', () => {
+  it('em pilhas inclinadas a ~45° abre em (esquerda) || (direita) horizontal mantendo monotonicidade vertical estrita', () => {
     const pitch = 75;
     const uL = { x: -Math.SQRT1_2, y: -Math.SQRT1_2 };
     const uT = { x: Math.SQRT1_2, y: -Math.SQRT1_2 };
@@ -78,14 +91,16 @@ describe('markerLayout (zigzag anti-sobreposição)', () => {
       mode: 'zigzag',
     });
 
+    const stats = computeBadgeOverlapStats(layout, 768, 1024);
+    expect(stats.overlappingPairs).toBe(0);
+
     const lanes = new Set(layout.map(item => item.lane));
-    expect(lanes.size).toBeGreaterThanOrEqual(2);
-    for (const item of layout) {
-      if (item.lane !== 0) {
-        const dx = item.badgeX - item.objectX;
-        const dy = item.badgeY - item.objectY;
-        const dotT = dx * uT.x + dy * uT.y;
-        expect(Math.sign(dotT)).toBe(Math.sign(item.lane));
+    expect(lanes).toEqual(new Set([-1, 1]));
+    for (let i = 0; i < layout.length; i++) {
+      const item = layout[i];
+      expect(Math.sign(item.badgeX - item.objectX)).toBe(Math.sign(item.lane));
+      if (i > 0) {
+        expect(item.badgeY).toBeLessThanOrEqual(layout[i - 1].badgeY);
       }
     }
   });

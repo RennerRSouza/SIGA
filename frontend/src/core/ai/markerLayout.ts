@@ -38,15 +38,15 @@ export interface BadgeOverlapStats {
 
 interface InternalItem extends MarkerLayoutItem {
   det: Detection;
-  anchorX: number;
-  anchorY: number;
-  hasGuide: boolean;
   isManual: boolean;
   l: number;
   t: number;
   corridorWPx: number;
   badgeLPx: number;
   badgeTPx: number;
+  tightOffsetPx: number;
+  anchorPxX: number;
+  anchorPxY: number;
   txPx: number;
   tyPx: number;
   px: number;
@@ -65,27 +65,28 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) {
-    return 0;
-  }
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
-  return sorted[idx];
-}
-
-function median(values: number[]): number {
-  if (values.length === 0) {
-    return 0;
-  }
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+function clampItemInsideCanvas(
+  item: InternalItem,
+  canvasWidth: number,
+  canvasHeight: number,
+): void {
+  item.px = clamp(
+    item.px,
+    item.pillWidthPx / 2 + 2,
+    canvasWidth - item.pillWidthPx / 2 - 2,
+  );
+  item.py = clamp(
+    item.py,
+    item.pillHeightPx / 2 + 2,
+    canvasHeight - item.pillHeightPx / 2 - 2,
+  );
 }
 
 /**
  * Calcula o posicionamento visual dos marcadores numerados sem alterar `Detection.box`:
- * - Modo `'zigzag'`: organiza colunas densas em 2 ou 3 trilhos alternados dentro do corredor
- *   físico de cada pilha e aplica micro-relaxação 2D limitada para zerar sobreposições.
+ * - Modo `'zigzag'`: preserva cada pilha como uma linha reta visual; mantém itens sem colisão
+ *   no centro (`lane=0`) e organiza apenas trechos sobrepostos em 2 faixas justapostas
+ *   `(esquerda) || (direita)` rente à linha original, mantendo ordem monotônica.
  * - Modo `'straight'`: mantém todos os números alinhados no centro geométrico dos objetos.
  */
 export function computeMarkerLayout(
@@ -107,30 +108,12 @@ export function computeMarkerLayout(
   const rawUTx = frame.uT.x * canvasWidth;
   const rawUTy = frame.uT.y * canvasHeight;
   const uTPxPerNorm = Math.hypot(rawUTx, rawUTy) || canvasWidth;
-  const tDirPx = {
-    x: rawUTx / uTPxPerNorm,
-    y: rawUTy / uTPxPerNorm,
-  };
-
-  const rawULx = frame.uL.x * canvasWidth;
-  const rawULy = frame.uL.y * canvasHeight;
-  const uLPxPerNorm = Math.hypot(rawULx, rawULy) || canvasHeight;
-  const lDirPx = {
-    x: rawULx / uLPxPerNorm,
-    y: rawULy / uLPxPerNorm,
-  };
-
-  // Eixo ortogonal a lDirPx no plano da tela (para clamping estável mesmo em aspect != 1)
-  const dotTL = tDirPx.x * lDirPx.x + tDirPx.y * lDirPx.y;
-  const rawOrthoX = tDirPx.x - dotTL * lDirPx.x;
-  const rawOrthoY = tDirPx.y - dotTL * lDirPx.y;
-  const orthoNorm = Math.hypot(rawOrthoX, rawOrthoY);
-  const orthoTPx =
-    orthoNorm > 1e-4
-      ? { x: rawOrthoX / orthoNorm, y: rawOrthoY / orthoNorm }
-      : { x: -lDirPx.y, y: lDirPx.x };
 
   const isVert = Math.abs(frame.uL.y) >= Math.abs(frame.uL.x);
+  const splitDirPx = isVert ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const progDirPx = isVert
+    ? { x: 0, y: frame.uL.y <= 0 ? -1 : 1 }
+    : { x: frame.uL.x >= 0 ? 1 : -1, y: 0 };
 
   const items: InternalItem[] = detections.map((det, index) => {
     const objectX = det.box.x + det.box.width / 2;
@@ -138,8 +121,8 @@ export function computeMarkerLayout(
     const baseFont = calcularTamanhoMarcadorProgressivo(objectY, options.cameraPitch);
     const fontSizePx = Math.max(5.5, Number((baseFont * scaleRatio * densityScale).toFixed(1)));
     const digits = String(index + 1).length;
-    const pillHeightPx = Math.max(10, Math.round(fontSizePx * 1.28));
-    const pillWidthPx = Math.max(pillHeightPx, Math.round(fontSizePx * (0.66 * digits + 0.62)));
+    const pillHeightPx = Math.max(9, Math.round(fontSizePx * 1.18));
+    const pillWidthPx = Math.max(pillHeightPx, Math.round(fontSizePx * (0.64 * digits + 0.54)));
     const dotSizePx = Math.max(3, Math.round(fontSizePx * 0.34));
     const lineThicknessPx = Math.max(1, Math.min(2.5, Number((fontSizePx / 7.5).toFixed(1))));
 
@@ -170,20 +153,28 @@ export function computeMarkerLayout(
     const l = objectX * frame.uL.x + objectY * frame.uL.y;
     const t = objectX * frame.uT.x + objectY * frame.uT.y;
 
-    const minX = pillWidthPx / 2 + 2;
-    const maxX = canvasWidth - pillWidthPx / 2 - 2;
-    const minY = pillHeightPx / 2 + 2;
-    const maxY = canvasHeight - pillHeightPx / 2 - 2;
-    const clampedX = clamp(objectX * canvasWidth, minX, maxX);
-    const clampedY = clamp(objectY * canvasHeight, minY, maxY);
+    const anchorPxX = clamp(
+      objectX * canvasWidth,
+      pillWidthPx / 2 + 2,
+      canvasWidth - pillWidthPx / 2 - 2,
+    );
+    const anchorPxY = clamp(
+      objectY * canvasHeight,
+      pillHeightPx / 2 + 2,
+      canvasHeight - pillHeightPx / 2 - 2,
+    );
+
+    const tightOffsetPx = isVert
+      ? 0.5 * pillWidthPx + 1.5
+      : 0.5 * pillHeightPx + 1.5;
 
     return {
       index,
       labelNumber: index + 1,
       objectX,
       objectY,
-      badgeX: clampedX / canvasWidth,
-      badgeY: clampedY / canvasHeight,
+      badgeX: anchorPxX / canvasWidth,
+      badgeY: anchorPxY / canvasHeight,
       fontSizePx,
       pillWidthPx,
       pillHeightPx,
@@ -193,57 +184,44 @@ export function computeMarkerLayout(
       chainId: -1,
       corridorW,
       det,
-      anchorX: primaryAnchor.x,
-      anchorY: primaryAnchor.y,
-      hasGuide,
       isManual,
       l,
       t,
       corridorWPx,
       badgeLPx,
       badgeTPx,
-      txPx: clampedX,
-      tyPx: clampedY,
-      px: clampedX,
-      py: clampedY,
+      tightOffsetPx,
+      anchorPxX,
+      anchorPxY,
+      txPx: anchorPxX,
+      tyPx: anchorPxY,
+      px: anchorPxX,
+      py: anchorPxY,
     };
   });
 
+  const toPublicItem = (item: InternalItem): MarkerLayoutItem => ({
+    index: item.index,
+    labelNumber: item.labelNumber,
+    objectX: item.objectX,
+    objectY: item.objectY,
+    badgeX: item.px / canvasWidth,
+    badgeY: item.py / canvasHeight,
+    fontSizePx: item.fontSizePx,
+    pillWidthPx: item.pillWidthPx,
+    pillHeightPx: item.pillHeightPx,
+    dotSizePx: item.dotSizePx,
+    lineThicknessPx: item.lineThicknessPx,
+    lane: item.lane,
+    chainId: item.chainId,
+    corridorW: item.corridorW,
+  });
+
   if (mode === 'straight') {
-    return items.map(({
-      index,
-      labelNumber,
-      objectX,
-      objectY,
-      badgeX,
-      badgeY,
-      fontSizePx,
-      pillWidthPx,
-      pillHeightPx,
-      dotSizePx,
-      lineThicknessPx,
-      lane,
-      chainId,
-      corridorW,
-    }) => ({
-      index,
-      labelNumber,
-      objectX,
-      objectY,
-      badgeX,
-      badgeY,
-      fontSizePx,
-      pillWidthPx,
-      pillHeightPx,
-      dotSizePx,
-      lineThicknessPx,
-      lane,
-      chainId,
-      corridorW,
-    }));
+    return items.map(toPublicItem);
   }
 
-  // Agrupamento sequencial em cadeias por coluna/pilha sem mutar a ordem de numeração
+  // 1) Agrupamento sequencial em cadeias por coluna/pilha sem mutar a ordem de numeração
   const chains: InternalItem[][] = [];
   let prevAuto: InternalItem | null = null;
   for (const item of items) {
@@ -270,180 +248,292 @@ export function computeMarkerLayout(
     prevAuto = item;
   }
 
-  // Zigzag adaptativo 2-faixas / 3-faixas por cadeia
+  const straightTouches = (a: InternalItem, b: InternalItem): boolean =>
+    Math.abs(a.objectX * canvasWidth - b.objectX * canvasWidth) <
+      0.5 * (a.pillWidthPx + b.pillWidthPx) + 2 &&
+    Math.abs(a.objectY * canvasHeight - b.objectY * canvasHeight) <
+      0.5 * (a.pillHeightPx + b.pillHeightPx) + 2;
+
+  const pillsOverlapWithMargin = (
+    a: InternalItem,
+    b: InternalItem,
+    marginX: number,
+    marginY: number,
+  ): { overlapX: number; overlapY: number } => {
+    const reqX = 0.5 * (a.pillWidthPx + b.pillWidthPx) + marginX;
+    const reqY = 0.5 * (a.pillHeightPx + b.pillHeightPx) + marginY;
+    return {
+      overlapX: reqX - Math.abs(b.px - a.px),
+      overlapY: reqY - Math.abs(b.py - a.py),
+    };
+  };
+
+  const minTransversePushToClear = (
+    fixedItem: InternalItem,
+    movedItem: InternalItem,
+    relSign: number,
+    marginX: number,
+    marginY: number,
+  ): number => {
+    const dx = movedItem.px - fixedItem.px;
+    const dy = movedItem.py - fixedItem.py;
+    const reqX = 0.5 * (fixedItem.pillWidthPx + movedItem.pillWidthPx) + marginX;
+    const reqY = 0.5 * (fixedItem.pillHeightPx + movedItem.pillHeightPx) + marginY;
+    const overlapX = reqX - Math.abs(dx);
+    const overlapY = reqY - Math.abs(dy);
+    if (overlapX <= 0 || overlapY <= 0) {
+      return 0;
+    }
+    const dirX = relSign * splitDirPx.x;
+    const dirY = relSign * splitDirPx.y;
+    const absDirX = Math.abs(dirX);
+    const absDirY = Math.abs(dirY);
+    const pushX =
+      absDirX > 0.15
+        ? dx * dirX >= 0
+          ? overlapX / absDirX
+          : (reqX + Math.abs(dx)) / absDirX
+        : Infinity;
+    const pushY =
+      absDirY > 0.15
+        ? dy * dirY >= 0
+          ? overlapY / absDirY
+          : (reqY + Math.abs(dy)) / absDirY
+        : Infinity;
+    const raw = Math.min(pushX, pushY);
+    return Number.isFinite(raw) ? raw + 1 : 0;
+  };
+
+  // 2) Apenas trechos realmente sobrepostos se abrem em 2 faixas coladas (esquerda) || (direita)
   for (const chain of chains) {
     if (chain.length < 2) {
       continue;
     }
 
-    const ratios: number[] = [];
-    const stepPxs: number[] = [];
+    const needsSplit = new Array<boolean>(chain.length).fill(false);
     for (let k = 0; k < chain.length; k++) {
-      const curr = chain[k];
-      const prevDist =
-        k > 0
-          ? Math.hypot(
-              (curr.objectX - chain[k - 1].objectX) * canvasWidth,
-              (curr.objectY - chain[k - 1].objectY) * canvasHeight,
-            )
-          : Infinity;
-      const nextDist =
-        k < chain.length - 1
-          ? Math.hypot(
-              (chain[k + 1].objectX - curr.objectX) * canvasWidth,
-              (chain[k + 1].objectY - curr.objectY) * canvasHeight,
-            )
-          : Infinity;
-      const localStepPx = Math.min(prevDist, nextDist);
-      stepPxs.push(localStepPx);
-      ratios.push(localStepPx / Math.max(1, curr.badgeLPx));
+      const touchesPrev = k > 0 && straightTouches(chain[k - 1], chain[k]);
+      const touchesNext = k < chain.length - 1 && straightTouches(chain[k], chain[k + 1]);
+      needsSplit[k] = touchesPrev || touchesNext;
     }
 
-    const sortedRatios = [...ratios].sort((a, b) => a - b);
-    const p25Ratio = percentile(sortedRatios, 0.25);
-    const medCorridorWPx = median(chain.map(c => c.corridorWPx));
-    const medBadgeTPx = median(chain.map(c => c.badgeTPx));
-
-    const useThreeLanes = p25Ratio < 0.88 && medCorridorWPx >= 2.55 * medBadgeTPx;
-    const lanePattern: ReadonlyArray<-1 | 0 | 1> = useThreeLanes ? [-1, 0, 1] : [-1, 1];
-
+    let runIdx = 0;
     for (let k = 0; k < chain.length; k++) {
       const curr = chain[k];
-      const ratio = ratios[k];
-      let densityWeight = 0;
-      if (ratio <= 1.05) {
-        densityWeight = 1;
-      } else if (ratio < 1.65) {
-        densityWeight = (1.65 - ratio) / (1.65 - 1.05);
-      }
-
-      if (densityWeight <= 0) {
+      if (!needsSplit[k]) {
         curr.lane = 0;
+        runIdx = 0;
         continue;
       }
 
-      const lane = lanePattern[k % lanePattern.length];
+      const lane: -1 | 1 = runIdx % 2 === 0 ? -1 : 1;
+      runIdx++;
       curr.lane = lane;
-      const maxCorridorAmp = 0.42 * curr.corridorWPx;
-      const rawAmp = useThreeLanes
-        ? Math.max(1.08 * curr.badgeTPx, 0.34 * curr.corridorWPx)
-        : Math.max(0.62 * curr.badgeTPx, 0.3 * curr.corridorWPx);
-      const ampPx = Math.min(maxCorridorAmp, rawAmp) * densityWeight;
 
-      const rawTx = curr.objectX * canvasWidth + lane * ampPx * tDirPx.x;
-      const rawTy = curr.objectY * canvasHeight + lane * ampPx * tDirPx.y;
-      curr.txPx = clamp(rawTx, curr.pillWidthPx / 2 + 2, canvasWidth - curr.pillWidthPx / 2 - 2);
-      curr.tyPx = clamp(
-        rawTy,
-        curr.pillHeightPx / 2 + 2,
-        canvasHeight - curr.pillHeightPx / 2 - 2,
-      );
+      const ampPx = curr.tightOffsetPx;
+      curr.txPx = curr.objectX * canvasWidth + lane * ampPx * splitDirPx.x;
+      curr.tyPx = curr.objectY * canvasHeight + lane * ampPx * splitDirPx.y;
       curr.px = curr.txPx;
       curr.py = curr.tyPx;
+      clampItemInsideCanvas(curr, canvasWidth, canvasHeight);
+      curr.txPx = curr.px;
+      curr.tyPx = curr.py;
+    }
+
+    // 3) Ajuste fino na própria faixa preservando rigorosamente a ordem visual na tela
+    const leftRail = chain.filter(it => it.lane === -1);
+    const rightRail = chain.filter(it => it.lane === 1);
+
+    const clampItemDrift = (it: InternalItem) => {
+      const dxAnchor = it.px - it.anchorPxX;
+      const dyAnchor = it.py - it.anchorPxY;
+      const curProgPx = dxAnchor * progDirPx.x + dyAnchor * progDirPx.y;
+      const curSplitPx = dxAnchor * splitDirPx.x + dyAnchor * splitDirPx.y;
+
+      const maxDriftL = 0.42 * it.badgeLPx;
+      const clampedL = clamp(curProgPx, -maxDriftL, maxDriftL);
+
+      const minSameSideT = 0.5 * it.tightOffsetPx;
+      const maxSameSideT = Math.min(
+        it.tightOffsetPx + 0.95 * it.badgeTPx,
+        Math.max(it.tightOffsetPx + 0.65 * it.badgeTPx, 0.44 * it.corridorWPx),
+      );
+      const sideSign = it.lane === 0 ? 1 : it.lane;
+      const clampedT =
+        it.lane === 0
+          ? 0
+          : sideSign * clamp(curSplitPx * sideSign, minSameSideT, maxSameSideT);
+
+      it.px = it.anchorPxX + clampedT * splitDirPx.x + clampedL * progDirPx.x;
+      it.py = it.anchorPxY + clampedT * splitDirPx.y + clampedL * progDirPx.y;
+      clampItemInsideCanvas(it, canvasWidth, canvasHeight);
+    };
+
+    for (let pass = 0; pass < 6; pass++) {
+      let moved = false;
+
+      // 3.1 Garante que itens da borda (±1) não encostem em vizinhos centrados (lane=0)
+      for (let k = 0; k < chain.length - 1; k++) {
+        const a = chain[k];
+        const b = chain[k + 1];
+        if ((a.lane === 0) === (b.lane === 0)) {
+          continue;
+        }
+        const shifted = a.lane !== 0 ? a : b;
+        const centered = a.lane === 0 ? a : b;
+        const pushT = minTransversePushToClear(centered, shifted, shifted.lane, 1, 1);
+        if (pushT > 0) {
+          shifted.px += shifted.lane * pushT * splitDirPx.x;
+          shifted.py += shifted.lane * pushT * splitDirPx.y;
+          clampItemDrift(shifted);
+          moved = true;
+        }
+      }
+
+      // 3.2 Garante folga mínima entre faixas opostas (-1 vs +1) em colunas inclinadas/oblíquas
+      for (let k = 0; k < chain.length - 1; k++) {
+        const a = chain[k];
+        if (a.lane === 0) {
+          continue;
+        }
+        for (const d of [1, 3]) {
+          if (k + d >= chain.length) {
+            continue;
+          }
+          const b = chain[k + d];
+          if (b.lane !== -a.lane) {
+            continue;
+          }
+          const pushT = minTransversePushToClear(a, b, b.lane, 1, 1);
+          if (pushT > 0) {
+            a.px += 0.5 * pushT * a.lane * splitDirPx.x;
+            a.py += 0.5 * pushT * a.lane * splitDirPx.y;
+            b.px += 0.5 * pushT * b.lane * splitDirPx.x;
+            b.py += 0.5 * pushT * b.lane * splitDirPx.y;
+            clampItemDrift(a);
+            clampItemDrift(b);
+            moved = true;
+          }
+        }
+      }
+
+      // 3.3 Trata pares consecutivos na mesma faixa (esquerda ou direita) sem inverter ordem
+      for (const rail of [leftRail, rightRail]) {
+        for (let r = 0; r < rail.length - 1; r++) {
+          const a = rail[r];
+          const b = rail[r + 1];
+          const ov1 = pillsOverlapWithMargin(a, b, 1, 1);
+          if (ov1.overlapX <= 0 || ov1.overlapY <= 0) {
+            continue;
+          }
+
+          // 3a) Pequena separação longitudinal monotônica (a para trás, b para frente)
+          const pushL = Math.min(ov1.overlapX, ov1.overlapY) + 1;
+          a.px -= 0.5 * pushL * progDirPx.x;
+          a.py -= 0.5 * pushL * progDirPx.y;
+          b.px += 0.5 * pushL * progDirPx.x;
+          b.py += 0.5 * pushL * progDirPx.y;
+          clampItemDrift(a);
+          clampItemDrift(b);
+
+          // Impede inversão longitudinal caso os limites tenham colidido
+          if ((b.px - a.px) * progDirPx.x + (b.py - a.py) * progDirPx.y < 0) {
+            const curLA = (a.px - a.anchorPxX) * progDirPx.x + (a.py - a.anchorPxY) * progDirPx.y;
+            const curLB = (b.px - b.anchorPxX) * progDirPx.x + (b.py - b.anchorPxY) * progDirPx.y;
+            const midL = 0.5 * (curLA + curLB);
+            a.px += (midL - curLA) * progDirPx.x;
+            a.py += (midL - curLA) * progDirPx.y;
+            b.px += (midL - curLB) * progDirPx.x;
+            b.py += (midL - curLB) * progDirPx.y;
+          }
+
+          // 3b) Em trechos ultra-comprimidos no fundo, abre levemente apenas 1 dos 2 para o mesmo lado
+          const ov2 = pillsOverlapWithMargin(a, b, 0.5, 0.5);
+          if (ov2.overlapX > 0 && ov2.overlapY > 0) {
+            const target = r % 2 === 0 ? b : a;
+            const other = target === b ? a : b;
+            const nudgeT = minTransversePushToClear(other, target, target.lane, 0.5, 0.5);
+            if (nudgeT > 0) {
+              target.px += target.lane * nudgeT * splitDirPx.x;
+              target.py += target.lane * nudgeT * splitDirPx.y;
+              clampItemDrift(target);
+            }
+          }
+          moved = true;
+        }
+      }
+
+      // Garante monotonicidade global ao longo de toda a cadeia na direção visual progDirPx
+      for (let k = 1; k < chain.length; k++) {
+        const prev = chain[k - 1];
+        const curr = chain[k];
+        const objDelta =
+          (curr.anchorPxX - prev.anchorPxX) * progDirPx.x +
+          (curr.anchorPxY - prev.anchorPxY) * progDirPx.y;
+        if (objDelta < 0) {
+          continue;
+        }
+        const curPrevP = prev.px * progDirPx.x + prev.py * progDirPx.y;
+        const curCurrP = curr.px * progDirPx.x + curr.py * progDirPx.y;
+        if (curCurrP < curPrevP) {
+          const midP = 0.5 * (curPrevP + curCurrP);
+          prev.px += (midP - curPrevP) * progDirPx.x;
+          prev.py += (midP - curPrevP) * progDirPx.y;
+          curr.px += (midP - curCurrP) * progDirPx.x;
+          curr.py += (midP - curCurrP) * progDirPx.y;
+        }
+      }
+
+      if (!moved) {
+        break;
+      }
     }
   }
 
-  // Micro-relaxação 2D limitada (16 iterações) para eliminar colisões residuais
-  const RELAX_ITERS = 16;
-  for (let iter = 0; iter < RELAX_ITERS; iter++) {
-    let movedAny = false;
+  // 4) Micro-ajuste entre colunas vizinhas distintas (limitado a <= 6px)
+  const crossDrifts = items.map(() => 0);
+  for (let pass = 0; pass < 3; pass++) {
+    let movedCross = false;
     for (let i = 0; i < items.length; i++) {
       const a = items[i];
+      if (a.isManual) {
+        continue;
+      }
       for (let j = i + 1; j < items.length; j++) {
         const b = items[j];
-        const dx = b.px - a.px;
-        const dy = b.py - a.py;
-        const reqX = 0.5 * (a.pillWidthPx + b.pillWidthPx) + 2;
-        const reqY = 0.5 * (a.pillHeightPx + b.pillHeightPx) + 2;
-        const overlapX = reqX - Math.abs(dx);
-        const overlapY = reqY - Math.abs(dy);
-
+        if (b.isManual || a.chainId === b.chainId) {
+          continue;
+        }
+        const { overlapX, overlapY } = pillsOverlapWithMargin(a, b, 1, 1);
         if (overlapX <= 0 || overlapY <= 0) {
           continue;
         }
-        if (a.isManual && b.isManual) {
-          continue;
-        }
+        const sepSign = (b.px - a.px) * splitDirPx.x + (b.py - a.py) * splitDirPx.y >= 0 ? 1 : -1;
+        const step = Math.min(3, 0.5 * (Math.min(overlapX, overlapY) + 1));
 
-        // Prefere empurrar no eixo transversal se houver quase empate
-        const preferT = isVert
-          ? overlapX <= overlapY * 1.25
-          : overlapY <= overlapX * 1.25;
-        let pushX = 0;
-        let pushY = 0;
-        if ((isVert && preferT) || (!isVert && !preferT)) {
-          const signX = dx === 0 ? (a.lane !== 0 ? -a.lane : i % 2 === 0 ? -1 : 1) : Math.sign(dx);
-          pushX = signX * (overlapX + 0.5);
-        } else {
-          const signY = dy === 0 ? (a.lane !== 0 ? -a.lane : i % 2 === 0 ? -1 : 1) : Math.sign(dy);
-          pushY = signY * (overlapY + 0.5);
+        const nextDriftA = clamp(crossDrifts[i] - sepSign * step, -6, 6);
+        const nextDriftB = clamp(crossDrifts[j] + sepSign * step, -6, 6);
+        const deltaA = nextDriftA - crossDrifts[i];
+        const deltaB = nextDriftB - crossDrifts[j];
+        if (Math.abs(deltaA) > 0.01 || Math.abs(deltaB) > 0.01) {
+          a.px += deltaA * splitDirPx.x;
+          a.py += deltaA * splitDirPx.y;
+          b.px += deltaB * splitDirPx.x;
+          b.py += deltaB * splitDirPx.y;
+          crossDrifts[i] = nextDriftA;
+          crossDrifts[j] = nextDriftB;
+          clampItemInsideCanvas(a, canvasWidth, canvasHeight);
+          clampItemInsideCanvas(b, canvasWidth, canvasHeight);
+          movedCross = true;
         }
-
-        if (a.isManual) {
-          b.px += pushX;
-          b.py += pushY;
-        } else if (b.isManual) {
-          a.px -= pushX;
-          a.py -= pushY;
-        } else {
-          a.px -= pushX * 0.5;
-          a.py -= pushY * 0.5;
-          b.px += pushX * 0.5;
-          b.py += pushY * 0.5;
-        }
-        movedAny = true;
       }
     }
-
-    if (!movedAny) {
+    if (!movedCross) {
       break;
-    }
-
-    // Restringe deriva máxima ao redor do alvo e bordas da imagem
-    for (const item of items) {
-      if (item.isManual) {
-        item.px = item.txPx;
-        item.py = item.tyPx;
-        continue;
-      }
-      const dX = item.px - item.txPx;
-      const dY = item.py - item.tyPx;
-      const driftT = dX * orthoTPx.x + dY * orthoTPx.y;
-      const driftL = dX * lDirPx.x + dY * lDirPx.y;
-      const maxDriftT = Math.max(10, 0.28 * item.corridorWPx);
-      const maxDriftL = 0.85 * item.badgeLPx;
-      const clampedDriftT = clamp(driftT, -maxDriftT, maxDriftT);
-      const clampedDriftL = clamp(driftL, -maxDriftL, maxDriftL);
-
-      item.px = clamp(
-        item.txPx + clampedDriftT * orthoTPx.x + clampedDriftL * lDirPx.x,
-        item.pillWidthPx / 2 + 2,
-        canvasWidth - item.pillWidthPx / 2 - 2,
-      );
-      item.py = clamp(
-        item.tyPx + clampedDriftT * orthoTPx.y + clampedDriftL * lDirPx.y,
-        item.pillHeightPx / 2 + 2,
-        canvasHeight - item.pillHeightPx / 2 - 2,
-      );
     }
   }
 
-  return items.map(item => ({
-    index: item.index,
-    labelNumber: item.labelNumber,
-    objectX: item.objectX,
-    objectY: item.objectY,
-    badgeX: item.px / canvasWidth,
-    badgeY: item.py / canvasHeight,
-    fontSizePx: item.fontSizePx,
-    pillWidthPx: item.pillWidthPx,
-    pillHeightPx: item.pillHeightPx,
-    dotSizePx: item.dotSizePx,
-    lineThicknessPx: item.lineThicknessPx,
-    lane: item.lane,
-    chainId: item.chainId,
-    corridorW: item.corridorW,
-  }));
+  return items.map(toPublicItem);
 }
 
 /**
