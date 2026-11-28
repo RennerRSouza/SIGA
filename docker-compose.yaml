@@ -1,3 +1,4 @@
+name: siga
 services:
   backend:
     build:
