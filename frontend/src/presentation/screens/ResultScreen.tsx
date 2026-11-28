@@ -130,11 +130,23 @@ export function ResultScreen({ route, navigation }: Props) {
               {resultado.assumedNoAiCount ?? 0}
             </Text>
           </View>
-          <PrimaryButton
-            label={showLabDrawer ? 'Ocultar Lab' : 'Trocar IA/SAHI'}
-            onPress={() => setShowLabDrawer(v => !v)}
-            variant="ghost"
-          />
+          <View style={styles.labActions}>
+            <PrimaryButton
+              label={devOptions.markerLayoutMode === 'zigzag' ? 'Zigzag' : 'Reta'}
+              onPress={() =>
+                updateDevOptions({
+                  markerLayoutMode:
+                    devOptions.markerLayoutMode === 'zigzag' ? 'straight' : 'zigzag',
+                })
+              }
+              variant="ghost"
+            />
+            <PrimaryButton
+              label={showLabDrawer ? 'Ocultar Lab' : 'Trocar IA/SAHI'}
+              onPress={() => setShowLabDrawer(v => !v)}
+              variant="ghost"
+            />
+          </View>
         </View>
 
         {showLabDrawer && (
@@ -156,6 +168,7 @@ export function ResultScreen({ route, navigation }: Props) {
             diagnostics={resultado.diagnostics}
             showRawBoxes={devOptions.showRawBoxes}
             showRowDiagnostics={devOptions.showRowDiagnostics}
+            layoutMode={devOptions.markerLayoutMode}
             onAdicionarMarcador={adicionarMarcador}
             onRemoverMarcador={removerMarcador}
             cameraPitch={cameraPitch} 
@@ -300,5 +313,10 @@ const styles = StyleSheet.create({
   },
   labDrawer: {
     gap: 8,
+  },
+  labActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
 });

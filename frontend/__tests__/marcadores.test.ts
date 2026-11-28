@@ -51,4 +51,19 @@ describe('marcadores (UX-S3-03)', () => {
     // e o toque no centro desse marcador o encontra
     expect(encontrarMarcadorNoToque([m], 160, 240, 400, 400, 22)).toBe(0);
   });
+
+  it('respeita badgePositions deslocadas em zigzag ao detectar toque no marcador', () => {
+    // Centro geométrico dos objetos é (0.50, 0.50) e (0.50, 0.52), mas badge 0 está em x=0.42 e badge 1 em x=0.58
+    const colDet = [det(0.5, 0.5), det(0.5, 0.52)];
+    const badges = [
+      {x: 0.42, y: 0.5},
+      {x: 0.58, y: 0.52},
+    ];
+    // Toque em x=0.42*400=168px, y=200px acerta o marcador 0 pelo badgePositions
+    expect(encontrarMarcadorNoToque(colDet, 168, 200, 400, 400, 22, badges)).toBe(0);
+    // Toque em x=0.58*400=232px, y=208px acerta o marcador 1 pelo badgePositions
+    expect(encontrarMarcadorNoToque(colDet, 232, 208, 400, 400, 22, badges)).toBe(1);
+    // Sem badgePositions mantém comportamento original pelo centro da caixa
+    expect(encontrarMarcadorNoToque(colDet, 200, 200, 400, 400, 22)).toBe(0);
+  });
 });

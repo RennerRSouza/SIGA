@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, StyleSheet, Image, Text } from 'react-native';
 import { GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, { useSharedValue, useAnimatedStyle } from 'react-native-reanimated';
@@ -9,7 +9,7 @@ import {
   encontrarMarcadorNoToque,
   normalizarToque,
 } from '../../core/utils/marcadores';
-import { calcularTamanhoMarcadorProgressivo } from '../../core/ai/markerScale';
+import { MarkerLayoutMode, computeMarkerLayout } from '../../core/ai/markerLayout';
 
 interface DetectionOverlayProps {
   uri: string;
@@ -18,6 +18,7 @@ interface DetectionOverlayProps {
   diagnostics?: TableRowFilterDiagnostics;
   showRawBoxes?: boolean;
   showRowDiagnostics?: boolean;
+  layoutMode?: MarkerLayoutMode;
   cameraPitch?: number | null;
   cameraRoll?: number | null;
   /** Toque em área vazia: coordenadas normalizadas [0,1]. */
@@ -52,6 +53,7 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   diagnostics,
   showRawBoxes = false,
   showRowDiagnostics = false,
+  layoutMode = 'zigzag',
   onAdicionarMarcador,
   onRemoverMarcador,
   cameraPitch,
@@ -77,6 +79,23 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
   const scaleX = imgLayout.width > 0 ? imgLayout.width : 400;
   const scaleY = imgLayout.height > 0 ? imgLayout.height : 400;
 
+  const layoutItems = useMemo(
+    () =>
+      computeMarkerLayout(detections, {
+        canvasWidth: scaleX,
+        canvasHeight: scaleY,
+        cameraPitch,
+        frame: diagnostics?.frame,
+        mode: layoutMode,
+      }),
+    [detections, scaleX, scaleY, cameraPitch, diagnostics?.frame, layoutMode],
+  );
+
+  const badgePositions = useMemo(
+    () => layoutItems.map(item => ({ x: item.badgeX, y: item.badgeY })),
+    [layoutItems],
+  );
+
   // Toque simples: remove o número sob o dedo ou, em área vazia, adiciona um novo.
   // Race com o pinch: se dois dedos entram e o zoom ativa, o toque é cancelado.
   const tapGesture = Gesture.Tap()
@@ -88,7 +107,15 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
         return;
       }
       const raio = RAIO_TOQUE_PX / Math.max(scale.value, 1);
-      const indice = encontrarMarcadorNoToque(detections, e.x, e.y, scaleX, scaleY, raio);
+      const indice = encontrarMarcadorNoToque(
+        detections,
+        e.x,
+        e.y,
+        scaleX,
+        scaleY,
+        raio,
+        badgePositions,
+      );
       if (indice >= 0) {
         onRemoverMarcador?.(indice);
         return;
@@ -196,30 +223,25 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
           </View>
         )}
 
-        {/* Camada de linhas guia (a partir das boxes invisíveis) e números escalados por profundidade */}
+        {/* Renderização em 2 passes: Pass 1 (linhas guia + âncoras) embaixo; Pass 2 (pílulas) no topo */}
         <View style={StyleSheet.absoluteFill} pointerEvents="none">
           {detections.map((det, index) => {
+            const item = layoutItems[index];
+            if (!item) {
+              return null;
+            }
             const color = det.predictedCenter
               ? PREDICTED_ALGO_COLOR
               : COLOR_MAP[det.label] || DEFAULT_COLOR;
-            const centerNormX = det.box.x + det.box.width / 2;
-            const centerNormY = det.box.y + det.box.height / 2;
-            const centerX = centerNormX * scaleX;
-            const centerY = centerNormY * scaleY;
-
-            const fontSize = calcularTamanhoMarcadorProgressivo(centerNormY, cameraPitch);
-            const lineThickness = Math.max(1, Math.round(fontSize / 7));
-            const dotSize = Math.max(3, Math.round(fontSize * 0.42));
-            const pillHeight = Math.round(fontSize * 1.15);
-            const pillMinWidth = Math.round(fontSize * 1.35);
-
+            const centerX = item.badgeX * scaleX;
+            const centerY = item.badgeY * scaleY;
             const anchors =
               det.guideFrom && det.guideFrom.length > 0
                 ? det.guideFrom
                 : [{ x: det.box.x, y: det.box.y }];
 
             return (
-              <React.Fragment key={index}>
+              <React.Fragment key={`guides-${index}`}>
                 {anchors.map((anchor, aIdx) => {
                   const ax = anchor.x * scaleX;
                   const ay = anchor.y * scaleY;
@@ -236,11 +258,11 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
                         style={[
                           styles.anchorDot,
                           {
-                            width: dotSize,
-                            height: dotSize,
-                            borderRadius: dotSize / 2,
-                            left: ax - dotSize / 2,
-                            top: ay - dotSize / 2,
+                            width: item.dotSizePx,
+                            height: item.dotSizePx,
+                            borderRadius: item.dotSizePx / 2,
+                            left: ax - item.dotSizePx / 2,
+                            top: ay - item.dotSizePx / 2,
                             backgroundColor: color,
                           },
                         ]}
@@ -251,9 +273,9 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
                             styles.guideLine,
                             {
                               width: length,
-                              height: lineThickness,
+                              height: item.lineThicknessPx,
                               left: midX - length / 2,
-                              top: midY - lineThickness / 2,
+                              top: midY - item.lineThicknessPx / 2,
                               backgroundColor: color,
                               transform: [{ rotate: `${angleRad}rad` }],
                             },
@@ -263,27 +285,49 @@ export const DetectionOverlay: React.FC<DetectionOverlayProps> = ({
                     </React.Fragment>
                   );
                 })}
+              </React.Fragment>
+            );
+          })}
 
-                <View
+          {detections.map((det, index) => {
+            const item = layoutItems[index];
+            if (!item) {
+              return null;
+            }
+            const color = det.predictedCenter
+              ? PREDICTED_ALGO_COLOR
+              : COLOR_MAP[det.label] || DEFAULT_COLOR;
+            const centerX = item.badgeX * scaleX;
+            const centerY = item.badgeY * scaleY;
+
+            return (
+              <View
+                key={`badge-${index}`}
+                style={[
+                  styles.numberBadge,
+                  det.predictedCenter && styles.assumedBadgeRing,
+                  {
+                    width: item.pillWidthPx,
+                    height: item.pillHeightPx,
+                    borderRadius: item.pillHeightPx / 2,
+                    left: centerX - item.pillWidthPx / 2,
+                    top: centerY - item.pillHeightPx / 2,
+                    borderColor: det.predictedCenter ? '#FF00FF' : color,
+                  },
+                ]}
+              >
+                <Text
                   style={[
-                    styles.numberBadge,
-                    det.predictedCenter && styles.assumedBadgeRing,
+                    styles.numberText,
                     {
-                      height: pillHeight,
-                      minWidth: pillMinWidth,
-                      borderRadius: pillHeight / 2,
-                      paddingHorizontal: Math.max(1, Math.round(fontSize * 0.18)),
-                      left: centerX - pillMinWidth / 2,
-                      top: centerY - pillHeight / 2,
-                      borderColor: det.predictedCenter ? '#FF00FF' : color,
+                      fontSize: item.fontSizePx,
+                      lineHeight: Math.round(item.fontSizePx * 1.1),
                     },
                   ]}
                 >
-                  <Text style={[styles.numberText, { fontSize, lineHeight: Math.round(fontSize * 1.1) }]}>
-                    {index + 1}
-                  </Text>
-                </View>
-              </React.Fragment>
+                  {item.labelNumber}
+                </Text>
+              </View>
             );
           })}
         </View>
@@ -330,7 +374,7 @@ const styles = StyleSheet.create({
   },
   guideLine: {
     position: 'absolute',
-    opacity: 0.9,
+    opacity: 0.72,
     zIndex: 990,
   },
   numberBadge: {

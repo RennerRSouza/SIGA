@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import type { MarkerLayoutMode } from './markerLayout';
 
 export type ModelKey = 'yolo26s' | 'yolo26n';
 export type AnalysisMethod = 'standard' | 'sahi';
+export type { MarkerLayoutMode };
 
 export interface SahiConfig {
   gridRows: 2 | 3;
@@ -21,6 +23,7 @@ export interface DevAnalysisOptions {
   enableScrewVerification: boolean;
   showRawBoxes: boolean;
   showRowDiagnostics: boolean;
+  markerLayoutMode: MarkerLayoutMode;
 }
 
 export const MODEL_CATALOG: Record<
@@ -62,6 +65,7 @@ export const DEFAULT_DEV_ANALYSIS_OPTIONS: DevAnalysisOptions = {
   enableScrewVerification: true,
   showRawBoxes: false,
   showRowDiagnostics: false,
+  markerLayoutMode: 'zigzag',
 };
 
 let currentOptions: DevAnalysisOptions = {

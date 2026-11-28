@@ -180,6 +180,34 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
           />
         </View>
       </View>
+
+      <Text style={styles.sectionLabel}>Layout dos Números</Text>
+      <View style={styles.chipRow}>
+        <TouchableOpacity
+          style={[styles.chipSmall, options.markerLayoutMode === 'zigzag' && styles.chipActive]}
+          onPress={() => onChange({ markerLayoutMode: 'zigzag' })}
+          activeOpacity={0.8}>
+          <Text
+            style={[
+              styles.chipTitle,
+              options.markerLayoutMode === 'zigzag' && styles.chipTitleActive,
+            ]}>
+            Zigzag (Anti-sobrep.)
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.chipSmall, options.markerLayoutMode === 'straight' && styles.chipActive]}
+          onPress={() => onChange({ markerLayoutMode: 'straight' })}
+          activeOpacity={0.8}>
+          <Text
+            style={[
+              styles.chipTitle,
+              options.markerLayoutMode === 'straight' && styles.chipTitleActive,
+            ]}>
+            Linha reta
+          </Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 };
