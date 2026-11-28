@@ -70,7 +70,7 @@ O repositório conta com **3 workflows automatizados** em `.github/workflows/`:
 | :--- | :--- | :--- | :--- |
 | **Mobile CI** | `.github/workflows/mobile-build.yml` | Push e PR na `main` | `ubuntu-latest`, Node `22`, `npm install` em `./frontend`, execução de linter `npm run lint` (ESLint). |
 | **Backend CI** | `.github/workflows/backend-test.yml` | Push e PR na `main` | `ubuntu-latest`, Python `3.11`, instalação de `backend/requirements.txt` e checagem de sintaxe `python -m py_compile src/main.py`. |
-| **iOS Build (.ipa)** | `.github/workflows/ios-build.yml` | Push na `main` (`frontend/**`) ou `workflow_dispatch` | `macos-latest`, checkout com **Git LFS (`lfs: true`)**, verificação de integridade do modelo (`assets/models/yolo.tflite` $> 1\text{ MB}$), Node `22` (`npm ci`), Ruby `3.2` + CocoaPods (`bundle exec pod install`), compilação `xcodebuild` em configuração `Release` sem assinatura e upload do artefato `YoloCounterApp-ipa` (`YoloCounterApp.ipa`). |
+| **iOS Build (.ipa)** | `.github/workflows/ios-build.yml` | Push na `main` (`frontend/**`) ou `workflow_dispatch` | `macos-latest`, checkout com **Git LFS (`lfs: true`)**, verificação de integridade do modelo (`assets/models/yolo.tflite` $> 1\text{ MB}$), Node `22` (`npm ci`), Ruby `3.2` + CocoaPods (`bundle exec pod install`), compilação `xcodebuild` em configuração `Release` sem assinatura e upload do artefato `SIGA-ipa` (`SIGA.ipa`). |
 
 #### Build e Execução Local do Ambiente
 * **Orquestração Base (`build.sh` e `docker-compose.yaml`):** Script automatizado na raiz que sobe o container da API (`docker-compose up -d --build`) e instala as dependências Node em `frontend/`.

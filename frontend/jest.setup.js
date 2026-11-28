@@ -44,3 +44,53 @@ jest.mock('react-native-gesture-handler', () => {
     },
   };
 });
+
+jest.mock('react-native-image-picker', () => ({
+  launchImageLibrary: jest.fn(() => Promise.resolve({didCancel: true})),
+  launchCamera: jest.fn(() => Promise.resolve({didCancel: true})),
+}));
+
+jest.mock('react-native-fs', () => ({
+  DocumentDirectoryPath: '/mock/documents',
+  CachesDirectoryPath: '/mock/caches',
+  TemporaryDirectoryPath: '/mock/temp',
+  exists: jest.fn().mockResolvedValue(true),
+  readFile: jest.fn().mockResolvedValue(''),
+  writeFile: jest.fn().mockResolvedValue(undefined),
+  unlink: jest.fn().mockResolvedValue(undefined),
+  mkdir: jest.fn().mockResolvedValue(undefined),
+  copyFile: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('react-native-sensors', () => ({
+  accelerometer: {subscribe: jest.fn(() => ({unsubscribe: jest.fn()}))},
+  gyroscope: {subscribe: jest.fn(() => ({unsubscribe: jest.fn()}))},
+  setUpdateIntervalForType: jest.fn(),
+  SensorTypes: {accelerometer: 'accelerometer', gyroscope: 'gyroscope'},
+}));
+
+jest.mock('react-native-worklets', () => ({
+  createSerializable: jest.fn(v => v),
+  createWorkletRuntime: jest.fn(),
+  runOnJS: jest.fn(fn => fn),
+  runOnUI: jest.fn(fn => fn),
+}));
+
+jest.mock('react-native-reanimated', () => {
+  const {View} = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View,
+      Text: View,
+      Image: View,
+      ScrollView: View,
+      createAnimatedComponent: Component => Component,
+    },
+    useSharedValue: jest.fn(init => ({value: init})),
+    useAnimatedStyle: jest.fn(cb => cb()),
+    withTiming: jest.fn(v => v),
+    withSpring: jest.fn(v => v),
+    runOnJS: jest.fn(fn => fn),
+  };
+});
