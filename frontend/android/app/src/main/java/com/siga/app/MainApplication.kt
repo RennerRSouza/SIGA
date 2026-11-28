@@ -1,4 +1,4 @@
-package com.yolocounterapp
+package com.siga.app
 
 import android.app.Application
 import com.facebook.react.PackageList

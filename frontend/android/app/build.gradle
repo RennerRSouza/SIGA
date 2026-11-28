@@ -77,13 +77,13 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace "com.yolocounterapp"
+    namespace "com.siga.app"
     defaultConfig {
-        applicationId "com.yolocounterapp"
+        applicationId "com.siga.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "1.1"
+        versionCode 3
+        versionName "0.5.0"
     }
     signingConfigs {
         debug {
