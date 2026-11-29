@@ -712,4 +712,26 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     expect(diagnostics.pairs).toHaveLength(2);
     expect(diagnostics.discardedMicroRows).toHaveLength(0);
   });
+
+  it('ignora outlier isolado na extremidade ao calcular o centro robusto das mesas pareadas', () => {
+    const pitch = 75;
+    const ys = [0.80, 0.76, 0.72, 0.68, 0.64, 0.60, 0.56, 0.52, 0.48, 0.44, 0.40, 0.36, 0.33];
+    const dets: Detection[] = [];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      // Trilho esquerdo estável em x=0.50; trilho direito em x=0.59, exceto um único outlier extremo no topo em x=0.64
+      dets.push(makeDet(0.50, y, 'table_joint', 0.92));
+      const rightX = i === ys.length - 1 ? 0.64 : 0.59;
+      dets.push(makeDet(rightX, y, 'table_joint', 0.90));
+    }
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(detections).toHaveLength(ys.length);
+
+    // Topo da pilha (última detecção): centro robusto deve ficar próximo de (0.50 + 0.59)/2 = 0.545, não em 0.570
+    const topDet = detections[detections.length - 1];
+    const topCenterX = topDet.box.x + topDet.box.width / 2;
+    expect(Math.abs(topCenterX - 0.545)).toBeLessThan(0.012);
+  });
 });

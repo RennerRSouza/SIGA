@@ -1481,6 +1481,74 @@ export function construirRetaAlinhamentoExtremos(row: DetectedRow): LineFit {
 }
 
 /**
+ * Estima a reta central robusta de uma fila usando inclinação mediana (Theil-Sen meio-dividido)
+ * seguida de refinamento por mínimos quadrados ponderados (Huber/MAD) para evitar que
+ * outliers isolados nas extremidades puxem o centro das mesas para fora do eixo real.
+ */
+export function construirRetaRobustaParaCentro(row: DetectedRow): LineFit {
+  const ordered = [...row.joints].sort((a, b) => a.l - b.l);
+  if (ordered.length <= 2) {
+    return construirRetaAlinhamentoExtremos(row);
+  }
+
+  const half = Math.floor(ordered.length / 2);
+  const slopes: number[] = [];
+  for (let i = 0; i < half; i++) {
+    for (let j = half; j < ordered.length; j++) {
+      const dl = ordered[j].l - ordered[i].l;
+      if (dl > 1e-4) {
+        slopes.push((ordered[j].t - ordered[i].t) / dl);
+      }
+    }
+  }
+
+  if (slopes.length === 0) {
+    return construirRetaAlinhamentoExtremos(row);
+  }
+
+  let slope = Math.max(-0.85, Math.min(0.85, median(slopes)));
+  let intercept = median(ordered.map(p => p.t - slope * p.l));
+
+  const residuals = ordered.map(p => Math.abs(p.t - (slope * p.l + intercept)));
+  const mad = median(residuals);
+  const huberC = Math.max(0.008, 1.5 * mad);
+
+  let sumW = 0;
+  let sumWL = 0;
+  let sumWT = 0;
+  const weights = new Array<number>(ordered.length);
+  for (let i = 0; i < ordered.length; i++) {
+    const w = residuals[i] <= huberC ? 1 : huberC / residuals[i];
+    weights[i] = w;
+    sumW += w;
+    sumWL += w * ordered[i].l;
+    sumWT += w * ordered[i].t;
+  }
+
+  if (sumW > 1e-6) {
+    const meanL = sumWL / sumW;
+    const meanT = sumWT / sumW;
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      const dl = ordered[i].l - meanL;
+      num += weights[i] * dl * (ordered[i].t - meanT);
+      den += weights[i] * dl * dl;
+    }
+    if (den > 1e-5) {
+      slope = Math.max(-0.85, Math.min(0.85, num / den));
+      intercept = meanT - slope * meanL;
+    }
+  }
+
+  return {
+    slope,
+    intercept,
+    evalAt: (l: number) => slope * l + intercept,
+  };
+}
+
+/**
  * Estima a distância longitudinal característica (centro-a-centro normalizada pela escala 3D)
  * considerando as duas filas pareadas de `table_joint` para manter passo consistente entre lados.
  */
@@ -1715,8 +1783,8 @@ function buildPairedTableObjects(
   // Lado padrão = fila com mais detecções; linha-guia única parte exclusivamente desse lado.
   const primaryRow = rowL.joints.length >= rowR.joints.length ? rowL : rowR;
   const secondaryRow = primaryRow === rowL ? rowR : rowL;
-  const retaL = construirRetaAlinhamentoExtremos(rowL);
-  const retaR = construirRetaAlinhamentoExtremos(rowR);
+  const retaL = construirRetaRobustaParaCentro(rowL);
+  const retaR = construirRetaRobustaParaCentro(rowR);
 
   const slots = alinharEPreverFaltantesNaFila(primaryRow, secondaryRow, frame, pitch, cfg);
   const detections: Detection[] = [];
@@ -2224,8 +2292,8 @@ export function filtrarEParearDeteccoesComDiagnostico(
   pairs.forEach(([rowL, rowR], pairIndex) => {
     const primaryRow = rowL.joints.length >= rowR.joints.length ? rowL : rowR;
     const secondaryRow = primaryRow === rowL ? rowR : rowL;
-    const retaL = construirRetaAlinhamentoExtremos(rowL);
-    const retaR = construirRetaAlinhamentoExtremos(rowR);
+    const retaL = construirRetaRobustaParaCentro(rowL);
+    const retaR = construirRetaRobustaParaCentro(rowR);
 
     const rawSlots = alinharEPreverFaltantesNaFila(
       primaryRow,
@@ -2329,7 +2397,7 @@ export function filtrarEParearDeteccoesComDiagnostico(
   const unpairedRowsDiag: Array<{rowId: number; slots: DiagnosticSlot[]}> = [];
   for (const row of unpaired) {
     const rawSlots = alinharEPreverFaltantesNaFila(row, null, frame, pitch, cfg, predStepFloorBase);
-    const reta = construirRetaAlinhamentoExtremos(row);
+    const reta = construirRetaRobustaParaCentro(row);
     const rowDiagSlots: DiagnosticSlot[] = [];
 
     const isVertical = Math.abs(frame.uL.y) >= Math.abs(frame.uL.x);

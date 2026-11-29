@@ -95,9 +95,10 @@ function clampItemInsideCanvas(
 
 /**
  * Calcula o posicionamento visual dos marcadores numerados sem alterar `Detection.box`:
- * - Modo `'zigzag'` (v3): mantém todos os itens legíveis e todos os ímpares fixos na reta
- *   original (`lane = 0`). Apenas números pares pertencentes a trechos com dígitos ilegíveis
- *   deslocam-se suavemente numa única direção perpendicular à fila (lado da linha guia),
+ * - Modo `'zigzag'` (v3.2): mantém todos os itens legíveis fixos na reta original (`lane = 0`).
+ *   Apenas em trechos com dígitos ilegíveis aplica um micro-deslocamento simétrico suave
+ *   (`-half` para ímpares / `+half` para pares em cadeias contínuas) perpendicular à fila,
+ *   com trava de equilíbrio para que as linhas guia não sumam nem atravessem o objeto,
  *   preservando integralmente a ordem vertical em pilhas inclinadas.
  * - Modo `'straight'`: mantém todos os números alinhados no centro geométrico dos objetos.
  */
@@ -257,79 +258,277 @@ export function computeMarkerLayout(
     );
   };
 
-  // Direção consensual por classe/rótulo para manter colunas paralelas alinhadas ao mesmo lado
-  const guideSumByLabel = new Map<string, number>();
-  for (const item of items) {
-    if (item.isManual || !item.det.guideFrom || item.det.guideFrom.length === 0) {
-      continue;
-    }
-    const g = item.det.guideFrom[0];
-    const delta = isVert
-      ? (g.x - item.objectX) * canvasWidth
-      : (g.y - item.objectY) * canvasHeight;
-    guideSumByLabel.set(item.det.label, (guideSumByLabel.get(item.det.label) ?? 0) + delta);
-  }
-
-  // 2) Deslocamento simples: somente pares em trechos ilegíveis movem em direção única
+  // 2) Micro-deslocamento simétrico suave apenas em trechos ilegíveis + trava de equilíbrio de linha guia
   for (const chain of chains) {
     if (chain.length < 2) {
       continue;
     }
 
-    const labelGuideSum = guideSumByLabel.get(chain[0].det.label) ?? 0;
-    const sideSign: -1 | 1 = isVert
-      ? labelGuideSum < -1
-        ? -1
-        : 1
-      : labelGuideSum > 1
-        ? 1
-        : -1;
-    const shiftDir = isVert ? { x: sideSign, y: 0 } : { x: 0, y: sideSign };
+    const inUnreadable = chain.map((_, k) => {
+      const unrPrev = k > 0 && isUnreadableStraight(chain[k - 1], chain[k]);
+      const unrNext = k < chain.length - 1 && isUnreadableStraight(chain[k], chain[k + 1]);
+      return unrPrev || unrNext;
+    });
 
     const targetEllipse = UNREADABLE_ELLIPSE_RATIO + 0.06;
-    for (let k = 0; k < chain.length; k++) {
-      const curr = chain[k];
-      const unrPrev = k > 0 && isUnreadableStraight(chain[k - 1], curr);
-      const unrNext = k < chain.length - 1 && isUnreadableStraight(curr, chain[k + 1]);
-      if (!(unrPrev || unrNext) || curr.labelNumber % 2 !== 0) {
+    const isMovingAway = (item: InternalItem, dirSign: -1 | 1): boolean => {
+      const g = item.det.guideFrom?.[0];
+      if (!g) {
+        return false;
+      }
+      const guideVec = isVert
+        ? item.anchorPxX - g.x * canvasWidth
+        : item.anchorPxY - g.y * canvasHeight;
+      if (Math.abs(guideVec) <= 1) {
+        return false;
+      }
+      return Math.sign(dirSign) === Math.sign(guideVec);
+    };
+
+    // Escolhe paridade alternada por trecho contínuo evitando colisões na fronteira com vizinhos legíveis (lane=0)
+    const sideSigns: Array<-1 | 1> = chain.map((_, k) => (k % 2 === 0 ? -1 : 1));
+    let idxRun = 0;
+    while (idxRun < chain.length) {
+      if (!inUnreadable[idxRun]) {
+        idxRun++;
         continue;
       }
+      const runStart = idxRun;
+      while (idxRun < chain.length && inUnreadable[idxRun]) {
+        idxRun++;
+      }
+      const runEnd = idxRun - 1;
 
-      let shiftPx = 0.82 * curr.badgeTPx;
-      const neighbors: InternalItem[] = [];
+      const defaultStartSign: -1 | 1 = runStart % 2 === 0 ? -1 : 1;
+      let bestCand: -1 | 1 = defaultStartSign;
+      let bestScore = -Infinity;
+
+      for (const cand of [-1, 1] as const) {
+        const signAt = (k: number): -1 | 1 =>
+          ((k - runStart) % 2 === 0 ? cand : (-cand as -1 | 1));
+        let score = cand === defaultStartSign ? 0.1 : 0;
+
+        if (runStart > 0) {
+          const cur = chain[runStart];
+          const nb = chain[runStart - 1];
+          const dT = isVert ? cur.anchorPxX - nb.anchorPxX : cur.anchorPxY - nb.anchorPxY;
+          const avgPerp = isVert
+            ? 0.5 * (cur.pillHeightPx + nb.pillHeightPx)
+            : 0.5 * (cur.pillWidthPx + nb.pillWidthPx);
+          const dPerp = isVert
+            ? Math.abs(cur.anchorPxY - nb.anchorPxY)
+            : Math.abs(cur.anchorPxX - nb.anchorPxX);
+          if (Math.abs(dT) > 1.5 && dPerp < targetEllipse * avgPerp) {
+            score += Math.sign(cand) === Math.sign(dT) ? 2 : -2;
+          }
+        }
+
+        if (runEnd < chain.length - 1) {
+          const cur = chain[runEnd];
+          const nb = chain[runEnd + 1];
+          const endSign = signAt(runEnd);
+          const dT = isVert ? cur.anchorPxX - nb.anchorPxX : cur.anchorPxY - nb.anchorPxY;
+          const avgPerp = isVert
+            ? 0.5 * (cur.pillHeightPx + nb.pillHeightPx)
+            : 0.5 * (cur.pillWidthPx + nb.pillWidthPx);
+          const dPerp = isVert
+            ? Math.abs(cur.anchorPxY - nb.anchorPxY)
+            : Math.abs(cur.anchorPxX - nb.anchorPxX);
+          if (Math.abs(dT) > 1.5 && dPerp < targetEllipse * avgPerp) {
+            score += Math.sign(endSign) === Math.sign(dT) ? 2 : -2;
+          }
+        }
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestCand = cand;
+        }
+      }
+
+      for (let k = runStart; k <= runEnd; k++) {
+        sideSigns[k] = (k - runStart) % 2 === 0 ? bestCand : (-bestCand as -1 | 1);
+      }
+    }
+
+    for (let k = 0; k < chain.length; k++) {
+      if (!inUnreadable[k]) {
+        continue;
+      }
+      const curr = chain[k];
+      const sideSign = sideSigns[k];
+      const unrPrev = k > 0 && isUnreadableStraight(chain[k - 1], curr);
+      const unrNext = k < chain.length - 1 && isUnreadableStraight(curr, chain[k + 1]);
+
+      let halfShiftPx = 0.42 * curr.badgeTPx;
+      const neighbors: Array<{ item: InternalItem; oppSign: -1 | 1 }> = [];
       if (unrPrev) {
-        neighbors.push(chain[k - 1]);
+        neighbors.push({ item: chain[k - 1], oppSign: sideSigns[k - 1] });
       }
       if (unrNext) {
-        neighbors.push(chain[k + 1]);
+        neighbors.push({ item: chain[k + 1], oppSign: sideSigns[k + 1] });
       }
-      for (const nb of neighbors) {
+
+      for (const { item: nb } of neighbors) {
         const avgW = 0.5 * (curr.pillWidthPx + nb.pillWidthPx);
         const avgH = 0.5 * (curr.pillHeightPx + nb.pillHeightPx);
         const perpDist = isVert
           ? Math.abs(curr.anchorPxY - nb.anchorPxY) / Math.max(1, avgH)
           : Math.abs(curr.anchorPxX - nb.anchorPxX) / Math.max(1, avgW);
-        const reqShiftNorm = Math.sqrt(Math.max(0, targetEllipse * targetEllipse - perpDist * perpDist));
+        const reqSepNorm = Math.sqrt(
+          Math.max(0, targetEllipse * targetEllipse - perpDist * perpDist),
+        );
         const avgT = isVert ? avgW : avgH;
-        const relAlongShift =
-          (curr.anchorPxX - nb.anchorPxX) * shiftDir.x +
-          (curr.anchorPxY - nb.anchorPxY) * shiftDir.y;
-        const needed = reqShiftNorm * avgT - relAlongShift;
-        if (needed > shiftPx) {
-          shiftPx = needed;
+        const relAlongSide = isVert
+          ? (curr.anchorPxX - nb.anchorPxX) * sideSign
+          : (curr.anchorPxY - nb.anchorPxY) * sideSign;
+        const totalNeeded = reqSepNorm * avgT - relAlongSide;
+        const neededHalf = 0.5 * totalNeeded;
+        if (neededHalf > halfShiftPx) {
+          halfShiftPx = neededHalf;
         }
       }
 
-      const maxShiftPx = Math.min(
-        1.05 * curr.badgeTPx,
-        Math.max(0.95 * curr.badgeTPx, 0.48 * curr.corridorWPx),
-      );
-      shiftPx = clamp(shiftPx, 0.78 * curr.badgeTPx, maxShiftPx);
+      halfShiftPx = clamp(halfShiftPx, 0.40 * curr.badgeTPx, 0.62 * curr.badgeTPx);
 
-      curr.lane = sideSign;
-      curr.px = curr.anchorPxX + shiftPx * shiftDir.x;
-      curr.py = curr.anchorPxY + shiftPx * shiftDir.y;
+      const g = curr.det.guideFrom?.[0];
+      if (g) {
+        const guideVec = isVert
+          ? curr.anchorPxX - g.x * canvasWidth
+          : curr.anchorPxY - g.y * canvasHeight;
+        const guideDist = Math.abs(guideVec);
+        const towardAnchor = guideDist > 1 && Math.sign(sideSign) === -Math.sign(guideVec);
+        if (towardAnchor) {
+          const minGuideDist = Math.min(
+            guideDist * 0.85,
+            Math.max(guideDist * 0.48, curr.badgeTPx * 0.5 + curr.dotSizePx * 0.5 + 2),
+          );
+          const maxTowardShift = Math.max(0, guideDist - minGuideDist);
+          halfShiftPx = Math.min(halfShiftPx, maxTowardShift);
+        } else {
+          const maxAwayShift =
+            guideDist > 1
+              ? Math.min(
+                  0.62 * curr.badgeTPx,
+                  Math.max(0.42 * curr.badgeTPx, guideDist * 0.45),
+                )
+              : 0.62 * curr.badgeTPx;
+          halfShiftPx = Math.min(halfShiftPx, maxAwayShift);
+        }
+      }
+
+      curr.lane = halfShiftPx > 0.5 ? sideSign : 0;
+      if (isVert) {
+        curr.px = curr.anchorPxX + halfShiftPx * sideSign;
+      } else {
+        curr.py = curr.anchorPxY + halfShiftPx * sideSign;
+      }
       clampItemInsideCanvas(curr, canvasWidth, canvasHeight);
+    }
+
+    // Transferência de déficit para garantir zero pares ilegíveis (inclusive na fronteira com lane=0)
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 1; k < chain.length; k++) {
+        const a = chain[k - 1];
+        const b = chain[k];
+        const dx = Math.abs(a.px - b.px);
+        const dy = Math.abs(a.py - b.py);
+        const avgW = 0.5 * (a.pillWidthPx + b.pillWidthPx);
+        const avgH = 0.5 * (a.pillHeightPx + b.pillHeightPx);
+        if (!isEllipticalUnreadable(dx, dy, avgW, avgH)) {
+          continue;
+        }
+
+        const perpDist = isVert
+          ? Math.abs(a.py - b.py) / Math.max(1, avgH)
+          : Math.abs(a.px - b.px) / Math.max(1, avgW);
+        const reqSepNorm = Math.sqrt(
+          Math.max(0, targetEllipse * targetEllipse - perpDist * perpDist),
+        );
+        const avgT = isVert ? avgW : avgH;
+        const curSep = isVert ? dx : dy;
+        let remaining = Math.max(0, reqSepNorm * avgT - curSep);
+        if (remaining <= 0) {
+          continue;
+        }
+
+        const applyExtra = (
+          item: InternalItem,
+          dirSign: -1 | 1,
+          delta: number,
+          capRatio = 0.88,
+        ): number => {
+          if (delta <= 0) {
+            return 0;
+          }
+          const curOffset = isVert ? item.px - item.anchorPxX : item.py - item.anchorPxY;
+          const cap = capRatio * item.badgeTPx;
+          const curInDir = curOffset * dirSign;
+          const room = Math.max(0, cap - curInDir);
+          const applied = Math.min(delta, room);
+          if (applied <= 0) {
+            return 0;
+          }
+          const newOffset = curOffset + applied * dirSign;
+          if (isVert) {
+            item.px = item.anchorPxX + newOffset;
+          } else {
+            item.py = item.anchorPxY + newOffset;
+          }
+          clampItemInsideCanvas(item, canvasWidth, canvasHeight);
+          const clampedOffset = isVert
+            ? item.px - item.anchorPxX
+            : item.py - item.anchorPxY;
+          item.lane = Math.abs(clampedOffset) > 0.5 ? (clampedOffset > 0 ? 1 : -1) : 0;
+          return applied;
+        };
+
+        if (inUnreadable[k - 1] !== inUnreadable[k]) {
+          const shifted = inUnreadable[k - 1] ? a : b;
+          const unshifted = inUnreadable[k - 1] ? b : a;
+          const diff = isVert ? unshifted.px - shifted.px : unshifted.py - shifted.py;
+          const dirAway: -1 | 1 =
+            Math.abs(diff) > 0.5
+              ? diff >= 0
+                ? 1
+                : -1
+              : shifted.lane !== 0
+                ? (-shifted.lane as -1 | 1)
+                : 1;
+          const usedUnshifted = applyExtra(unshifted, dirAway, remaining, 0.55);
+          remaining -= usedUnshifted;
+          if (remaining > 0.2) {
+            applyExtra(shifted, (-dirAway as -1 | 1), remaining, 0.88);
+          }
+          continue;
+        }
+
+        const sideA = sideSigns[k - 1];
+        const sideB = sideSigns[k];
+        const awayA = isMovingAway(a, sideA);
+        const awayB = isMovingAway(b, sideB);
+
+        if (awayA !== awayB) {
+          const usedAway = awayA
+            ? applyExtra(a, sideA, remaining)
+            : applyExtra(b, sideB, remaining);
+          remaining -= usedAway;
+          if (remaining > 0.2) {
+            if (awayA) {
+              applyExtra(b, sideB, remaining);
+            } else {
+              applyExtra(a, sideA, remaining);
+            }
+          }
+        } else {
+          const half = remaining * 0.5;
+          const usedA = applyExtra(a, sideA, half);
+          const usedB = applyExtra(b, sideB, remaining - usedA);
+          const leftover = remaining - usedA - usedB;
+          if (leftover > 0.2) {
+            applyExtra(a, sideA, leftover);
+          }
+        }
+      }
     }
   }
 

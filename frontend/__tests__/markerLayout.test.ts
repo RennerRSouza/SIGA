@@ -20,11 +20,11 @@ const makePairedTable = (
   predictedCenter: false,
 });
 
-describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha guia)', () => {
-  it('mantém legíveis e ímpares fixos na reta central e move apenas pares de trechos ilegíveis para o lado da linha guia', () => {
+describe('markerLayout (v3.2: micro-split simétrico apenas em trechos ilegíveis com equilíbrio de linha guia)', () => {
+  it('mantém legíveis fixos na reta central e divide simetricamente apenas trechos ilegíveis sem quebrar ordem', () => {
     const pitch = 75;
     // Itens 1..5 bem espaçados (dy >= 40px); 6..9 legíveis se encostando na borda (~11.5px >= 0.68*15=10.2px);
-    // Itens 10..21 ilegíveis no fundo (dy ~5..7px < 0.68*15=10.2px), com linha guia à direita (0.5 + offset).
+    // Itens 10..21 ilegíveis no fundo (dy ~5..7px < 0.68*15=10.2px), com linha guia larga à direita.
     const ys = [
       0.86, 0.80, 0.74, 0.68, 0.62,
       0.48, 0.467, 0.454, 0.441,
@@ -54,28 +54,29 @@ describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha
     expect(straightStats.unreadablePairs).toBeGreaterThanOrEqual(8);
     expect(v3Stats.unreadablePairs).toBe(0);
 
-    // Itens espaçados (1..5) e apenas encostando legivelmente na borda (6..9) ficam no centro (lane=0)
+    // Itens espaçados (1..5) e apenas encostando legivelmente na borda (6..8) ficam no centro (lane=0)
     for (let i = 0; i < 8; i++) {
       expect(layout[i].lane).toBe(0);
       expect(layout[i].badgeX).toBeCloseTo(layout[i].objectX, 3);
       expect(layout[i].badgeY).toBeCloseTo(layout[i].objectY, 3);
     }
 
-    // No trecho ilegível: TODOS os ímpares permanecem no centro; pares movem para direita (+1) em direção à linha guia
-    for (const item of layout.slice(9)) {
+    // No trecho ilegível: ímpares e pares alternam simetricamente (-1 / +1) com amplitude reduzida (<= 0.65 * pillWidthPx)
+    for (let i = 9; i < layout.length; i++) {
+      const item = layout[i];
       if (item.labelNumber % 2 === 1) {
-        expect(item.lane).toBe(0);
-        expect(item.badgeX).toBeCloseTo(item.objectX, 3);
+        expect(item.lane).toBe(-1);
+        expect(item.badgeX).toBeLessThan(item.objectX);
       } else {
         expect(item.lane).toBe(1);
         expect(item.badgeX).toBeGreaterThan(item.objectX);
-        expect((item.badgeX - item.objectX) * 720).toBeLessThanOrEqual(item.pillWidthPx * 1.06);
       }
+      expect(Math.abs(item.badgeX - item.objectX) * 720).toBeLessThanOrEqual(item.pillWidthPx * 0.65);
       expect(item.badgeY).toBeCloseTo(item.objectY, 4);
     }
   });
 
-  it('em pilhas inclinadas a ~45° mantém diagonal legível e ímpares fixos, e move apenas pares comprimidos horizontalmente sem inversão', () => {
+  it('em pilhas inclinadas a ~45° mantém diagonal legível fixa e divide apenas trecho comprimido horizontalmente sem inversão', () => {
     const pitch = 75;
     const uL = { x: -Math.SQRT1_2, y: -Math.SQRT1_2 };
     const uT = { x: Math.SQRT1_2, y: -Math.SQRT1_2 };
@@ -112,10 +113,17 @@ describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha
     for (let i = 0; i < layout.length; i++) {
       const item = layout[i];
       expect(item.badgeY).toBeCloseTo(item.objectY, 4);
-      if (i >= 5 && item.labelNumber % 2 === 0) {
-        expect(item.lane).toBe(1);
-        expect(item.badgeX).toBeGreaterThan(item.objectX);
-      } else {
+      if (i >= 5) {
+        expect(item.lane).not.toBe(0);
+        if (i >= 6) {
+          expect(item.lane).toBe(-layout[i - 1].lane);
+        }
+        if (item.lane === -1) {
+          expect(item.badgeX).toBeLessThan(item.objectX);
+        } else {
+          expect(item.badgeX).toBeGreaterThan(item.objectX);
+        }
+      } else if (i < 4) {
         expect(item.lane).toBe(0);
         expect(item.badgeX).toBeCloseTo(item.objectX, 3);
       }
@@ -125,7 +133,44 @@ describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha
     }
   });
 
-  it('em pilhas horizontais move apenas pares na vertical para o lado da linha guia', () => {
+  it('evita colisão na fronteira de trechos ilegíveis em pilhas inclinadas (estilo real_03)', () => {
+    const pitch = 75;
+    const uL = { x: -Math.SQRT1_2, y: -Math.SQRT1_2 };
+    const uT = { x: Math.SQRT1_2, y: -Math.SQRT1_2 };
+    const dets: Detection[] = [];
+    // Cadeia oblíqua contínua com itens legíveis antes e depois de um miolo comprimido
+    const steps: Array<[number, number]> = [
+      [0.37, 0.33],
+      [0.359, 0.320],
+      [0.348, 0.310],
+      [0.337, 0.304], // fronteira antes
+      [0.332, 0.299],
+      [0.327, 0.295],
+      [0.322, 0.291],
+      [0.317, 0.287], // fronteira depois
+      [0.304, 0.277],
+      [0.291, 0.267],
+    ];
+    for (const [cx, cy] of steps) {
+      dets.push(makePairedTable(cx, cy, cx + 0.09, cy));
+    }
+
+    const layout = computeMarkerLayout(dets, {
+      canvasWidth: 1008,
+      canvasHeight: 1344,
+      cameraPitch: pitch,
+      frame: { uL, uT },
+      mode: 'zigzag',
+    });
+
+    const stats = computeBadgeOverlapStats(layout, 1008, 1344);
+    expect(stats.unreadablePairs).toBe(0);
+    for (let i = 1; i < layout.length; i++) {
+      expect(layout[i].badgeY).toBeLessThanOrEqual(layout[i - 1].badgeY);
+    }
+  });
+
+  it('em pilhas horizontais alterna suavemente na vertical sem perder legibilidade', () => {
     const pitch = 75;
     const frame = { uL: { x: 1, y: 0 }, uT: { x: 0, y: 1 } };
     const dets: Detection[] = [];
@@ -144,19 +189,20 @@ describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha
 
     const stats = computeBadgeOverlapStats(layout, 960, 720);
     expect(stats.unreadablePairs).toBe(0);
-    for (const item of layout) {
+    for (let i = 0; i < layout.length; i++) {
+      const item = layout[i];
       expect(item.badgeX).toBeCloseTo(item.objectX, 4);
-      if (item.labelNumber % 2 === 1) {
-        expect(item.lane).toBe(0);
-        expect(item.badgeY).toBeCloseTo(item.objectY, 4);
-      } else {
-        expect(item.lane).toBe(-1);
+      const expectedSide = i % 2 === 0 ? -1 : 1;
+      expect(item.lane).toBe(expectedSide);
+      if (expectedSide === -1) {
         expect(item.badgeY).toBeLessThan(item.objectY);
+      } else {
+        expect(item.badgeY).toBeGreaterThan(item.objectY);
       }
     }
   });
 
-  it('em objetos diretos largos (Black-Fold-Table) ilegíveis move suavemente apenas pares sem perda de legibilidade', () => {
+  it('em objetos diretos largos (Black-Fold-Table) ilegíveis alterna suavemente sem perda de legibilidade', () => {
     const pitch = 75;
     const dets: Detection[] = [];
     for (let i = 0; i < 12; i++) {
@@ -180,12 +226,38 @@ describe('markerLayout (v3 simples: apenas pares ilegíveis para o lado da linha
 
     const stats = computeBadgeOverlapStats(layout, 768, 1024);
     expect(stats.unreadablePairs).toBe(0);
-    for (const item of layout) {
-      if (item.labelNumber % 2 === 1) {
-        expect(item.lane).toBe(0);
-      } else {
-        expect(item.lane).toBe(-1);
-      }
+    for (let i = 0; i < layout.length; i++) {
+      expect(layout[i].lane).toBe(i % 2 === 0 ? -1 : 1);
+    }
+  });
+
+  it('mantém comprimentos de linhas guia equilibrados em colunas estreitas com âncoras em lados opostos', () => {
+    const pitch = 75;
+    const ys = [0.42, 0.41, 0.40, 0.39, 0.38, 0.37, 0.36, 0.35, 0.34, 0.33];
+    // Coluna 1: âncora à direita (dx_obj = -0.036); Coluna 2: âncora à esquerda (dx_obj = +0.036)
+    const dets: Detection[] = [
+      ...ys.map(y => makePairedTable(0.32, y, 0.32 + 0.036, y)),
+      ...ys.map(y => makePairedTable(0.68, y, 0.68 - 0.036, y)),
+    ];
+
+    const layout = computeMarkerLayout(dets, {
+      canvasWidth: 768,
+      canvasHeight: 1024,
+      cameraPitch: pitch,
+      mode: 'zigzag',
+    });
+
+    const stats = computeBadgeOverlapStats(layout, 768, 1024);
+    expect(stats.unreadablePairs).toBe(0);
+
+    for (let i = 0; i < layout.length; i++) {
+      const item = layout[i];
+      const anchorX = dets[i].guideFrom![0].x;
+      const objDist = Math.abs(item.objectX - anchorX);
+      const badgeDist = Math.abs(item.badgeX - anchorX);
+      const ratio = badgeDist / objDist;
+      expect(ratio).toBeGreaterThanOrEqual(0.45);
+      expect(ratio).toBeLessThanOrEqual(1.55);
     }
   });
 
