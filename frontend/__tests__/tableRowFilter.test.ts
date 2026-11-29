@@ -640,4 +640,76 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     const out = filtrarEParearDeteccoes(dets, {cameraPitch: pitch});
     expect(out.filter(d => d.label === 'Black-Fold-Table')).toHaveLength(4);
   });
+
+  it('rejeita par estreito espúrio quando a cena tem pilhas largas consistentes (v5)', () => {
+    const pitch = 75;
+    const ys = [0.85, 0.75, 0.65, 0.56, 0.48, 0.41];
+    // 3 pilhas reais largas (~0.16*s) intercaladas por fendas (<0.065*s) com 1 falso par estreito (~0.070*s) no meio
+    const rowCenters = [0.14, 0.30, 0.35, 0.42, 0.47, 0.63, 0.68, 0.84];
+    const dets: Detection[] = [];
+    for (const y of ys) {
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      for (const rc of rowCenters) {
+        dets.push(makeDet(0.5 + (rc - 0.5) * s, y, 'table_joint', 0.9));
+      }
+    }
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(3);
+  });
+
+  it('absorve continuação longitudinal de trilho pareado em vez de duplicar como unpaired (v5)', () => {
+    const pitch = 75;
+    const dets: Detection[] = [];
+    // Pilha única vertical longa com leve curvatura/desvio no topo que antes gerava unpaired no trilho esquerdo
+    const ys = [0.88, 0.80, 0.72, 0.64, 0.56, 0.48, 0.41, 0.35, 0.30, 0.25];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      const drift = i >= 6 ? -0.024 : 0;
+      dets.push(makeDet(0.50 - 0.08 * s + drift, y, 'table_joint', 0.9));
+      dets.push(makeDet(0.50 + 0.08 * s, y, 'table_joint', 0.9));
+    }
+
+    const {diagnostics, detections} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(detections.length).toBeGreaterThanOrEqual(9);
+    expect(detections.length).toBeLessThanOrEqual(11);
+  });
+
+  it('poda ponta outlier distante sem parceiro (parede de concreto) e limita vãos grandes de internal_gap (v5)', () => {
+    const pitch = 75;
+    const ys = [0.85, 0.77, 0.69, 0.61, 0.54]; // 5 mesas, step ~ 0.075
+    const dets: Detection[] = [];
+    for (const y of ys) {
+      const s = calcularEscalaProfundidade3D(y, pitch);
+      dets.push(makeDet(0.50 - 0.08 * s, y, 'table_joint', 0.92));
+      dets.push(makeDet(0.50 + 0.08 * s, y, 'table_joint', 0.90));
+    }
+    // Falso positivo distante na parede de concreto (y=0.18 -> gap > 4.5 * step, score=0.38 < 0.65, sem parceiro)
+    dets.push(makeDet(0.50 - 0.04, 0.18, 'table_joint', 0.38));
+
+    const {diagnostics, detections} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.counts.assumedNoAiTables).toBe(0);
+    expect(detections).toHaveLength(5);
+  });
+
+  it('mantém pilha horizontal com escala 3D de primeiro plano agrupada sem estilhaçar em micro-filas (v5)', () => {
+    const pitch = 75;
+    const frameBase = [
+      // Fundo denso (y=0.22..0.28)
+      {x: 0.30, y: 0.22}, {x: 0.38, y: 0.22}, {x: 0.46, y: 0.22}, {x: 0.54, y: 0.22}, {x: 0.62, y: 0.22}, {x: 0.70, y: 0.22},
+      {x: 0.30, y: 0.28}, {x: 0.38, y: 0.28}, {x: 0.46, y: 0.28}, {x: 0.54, y: 0.28}, {x: 0.62, y: 0.28}, {x: 0.70, y: 0.28},
+      // Frente próxima à câmera (escala maior -> leve jitter vertical de +-0.018 não pode estilhaçar)
+      {x: 0.20, y: 0.52}, {x: 0.34, y: 0.535}, {x: 0.48, y: 0.515}, {x: 0.62, y: 0.53},
+      {x: 0.20, y: 0.62}, {x: 0.34, y: 0.635}, {x: 0.48, y: 0.615}, {x: 0.62, y: 0.63},
+    ];
+    const dets = frameBase.map(p => makeDet(p.x, p.y, 'table_joint', 0.9, p.y > 0.4 ? 0.035 : 0.02));
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: pitch});
+    expect(diagnostics.pairs).toHaveLength(2);
+    expect(diagnostics.discardedMicroRows).toHaveLength(0);
+  });
 });
