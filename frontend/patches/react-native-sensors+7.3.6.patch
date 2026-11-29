@@ -1,0 +1,50 @@
+diff --git a/node_modules/react-native-sensors/android/build.gradle b/node_modules/react-native-sensors/android/build.gradle
+index f1526ec..22e6b9a 100644
+--- a/node_modules/react-native-sensors/android/build.gradle
++++ b/node_modules/react-native-sensors/android/build.gradle
+@@ -6,13 +6,12 @@ def safeExtGet(prop, fallback) {
+ repositories {
+   mavenCentral()
+   google()
+-  jcenter()
+ }
+ 
+ buildscript {
+     repositories {
+         google()
+-        jcenter()
++        mavenCentral()
+     }
+ 
+     dependencies {
+@@ -23,16 +22,14 @@ buildscript {
+ apply plugin: 'com.android.library'
+ 
+ android {
++    namespace "com.sensors"
+     compileSdkVersion safeExtGet('compileSdkVersion', 23)
+ 
+     defaultConfig {
+-        minSdkVersion 17
+-        targetSdkVersion 29
++        minSdkVersion safeExtGet('minSdkVersion', 24)
++        targetSdkVersion safeExtGet('targetSdkVersion', 36)
+         versionCode 1
+         versionName "1.0"
+-        ndk {
+-            abiFilters "armeabi-v7a", "x86"
+-        }
+     }
+     lintOptions {
+        warning 'InvalidPackage'
+diff --git a/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml b/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
+index 6d0f8b0..5f5d7a2 100644
+--- a/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
++++ b/node_modules/react-native-sensors/android/src/main/AndroidManifest.xml
+@@ -1,5 +1,4 @@
+ 
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-          package="com.sensors">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ 
+ </manifest>
