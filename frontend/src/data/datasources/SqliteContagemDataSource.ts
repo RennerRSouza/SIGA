@@ -5,8 +5,8 @@ export class SqliteContagemDataSource {
   async insert(r: ContagemRow): Promise<void> {
     await db.execute(
       `INSERT OR REPLACE INTO contagens
-       (id, image_uri, total_detectado, total_confirmado, por_classe, modelo_versao, criado_em, sincronizado, justificativa, camera_pitch, camera_roll, latitude, longitude, endereco)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id, image_uri, total_detectado, total_confirmado, por_classe, modelo_versao, criado_em, sincronizado, justificativa, camera_pitch, camera_roll, latitude, longitude, endereco, por_classe_confirmada)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         r.id,
         r.image_uri,
@@ -22,6 +22,7 @@ export class SqliteContagemDataSource {
         r.latitude ?? null,
         r.longitude ?? null,
         r.endereco ?? null,
+        r.por_classe_confirmada ?? null,
       ],
     );
   }

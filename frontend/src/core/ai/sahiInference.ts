@@ -1,6 +1,12 @@
 import { BoundingBox, Detection } from '../../domain/entities/Detection';
-import { SahiConfig } from './devLabConfig';
 import { nms } from './yoloPostprocess';
+
+export interface SahiGridConfig {
+  gridRows: number;
+  gridCols: number;
+  overlapRatio: number;
+  includeFullImage?: boolean;
+}
 
 export interface SahiTile {
   index: number;
@@ -28,7 +34,7 @@ export interface LetterboxMeta {
 export function computeSahiTiles(
   imgWidth: number,
   imgHeight: number,
-  config: SahiConfig,
+  config: SahiGridConfig,
 ): SahiTile[] {
   if (imgWidth <= 0 || imgHeight <= 0) {
     return [];
@@ -72,6 +78,55 @@ export function computeSahiTiles(
   }
 
   return tiles;
+}
+
+/**
+ * Grade SAHI híbrida Topo 3×2 (espelha compute_sahi_top3x2_tiles de run_eval.py):
+ * - Região superior (y: 0..58%) fatiada em 3 linhas × 2 colunas (6 tiles) para maior resolução no fundo distante;
+ * - Região inferior (y: 45%..100%) fatiada em 1 linha × 2 colunas (2 tiles) preservando continuidade vertical na base.
+ */
+export function computeSahiTop3x2Tiles(
+  imgWidth: number,
+  imgHeight: number,
+  overlapRatio = 0.2,
+): SahiTile[] {
+  if (imgWidth <= 0 || imgHeight <= 0) {
+    return [];
+  }
+
+  const topH = Math.max(1, Math.round(imgHeight * 0.58));
+  const topTiles = computeSahiTiles(imgWidth, topH, {
+    gridRows: 3,
+    gridCols: 2,
+    overlapRatio,
+  });
+
+  const botY = Math.min(imgHeight - 1, Math.max(0, Math.round(imgHeight * 0.45)));
+  const botH = Math.max(1, imgHeight - botY);
+  const botTiles = computeSahiTiles(imgWidth, botH, {
+    gridRows: 1,
+    gridCols: 2,
+    overlapRatio,
+  });
+
+  const combined: SahiTile[] = topTiles.map((t, idx) => ({
+    ...t,
+    index: idx,
+  }));
+
+  for (const t of botTiles) {
+    combined.push({
+      index: combined.length,
+      row: 3 + t.row,
+      col: t.col,
+      x: t.x,
+      y: botY + t.y,
+      width: t.width,
+      height: t.height,
+    });
+  }
+
+  return combined;
 }
 
 /**
@@ -167,13 +222,11 @@ export function remapTileDetectionsToFullImage(
   const mapped: Detection[] = [];
 
   for (const det of tileDets) {
-    // 1. Coordenadas em pixels dentro do tensor letterboxed [0..inputSize]
     const tx1 = det.box.x * inputSize;
     const ty1 = det.box.y * inputSize;
     const tx2 = (det.box.x + det.box.width) * inputSize;
     const ty2 = (det.box.y + det.box.height) * inputSize;
 
-    // 2. Remove offset do letterbox e escala de volta para pixels relativos ao tile
     const rx1 = Math.max(0, Math.min(tile.width, (tx1 - meta.offsetX) / meta.scale));
     const ry1 = Math.max(0, Math.min(tile.height, (ty1 - meta.offsetY) / meta.scale));
     const rx2 = Math.max(0, Math.min(tile.width, (tx2 - meta.offsetX) / meta.scale));
@@ -183,7 +236,6 @@ export function remapTileDetectionsToFullImage(
       continue;
     }
 
-    // 3. Soma origem do tile e normaliza para a imagem inteira
     const box = clampBox01({
       x: (tile.x + rx1) / imgW,
       y: (tile.y + ry1) / imgH,

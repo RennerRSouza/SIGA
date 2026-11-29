@@ -10,10 +10,15 @@ import {
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { container } from '../../core/di/container';
 import { MODEL_CATALOG, useDevAnalysisOptions } from '../../core/ai/devLabConfig';
+import { CLASS_NAMES } from '../../core/ai/modelConfig';
+import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
-import { formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
+import {
+  estaDentroHorarioPermitido,
+  formatarJanelaHorario,
+} from '../../data/datasources/AppConfigDataSource';
+import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
 import { DetectionOverlay } from '../components/DetectionOverlay';
 import { DevLabControls } from '../components/DevLabControls';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
@@ -25,10 +30,13 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
   const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco } = route.params;
+  const [devOptions, updateDevOptions] = useDevAnalysisOptions();
+  const [showLabDrawer, setShowLabDrawer] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+
   const {
     state,
     confirmado,
-    ajustar,
     salvar,
     saving,
     justificativa,
@@ -39,15 +47,15 @@ export function ResultScreen({ route, navigation }: Props) {
     foraDoHorario,
     regra,
     detections,
+    aplicarDeteccoes,
+    porClasseConfirmada,
     adicionarMarcador,
     removerMarcador,
     reanalisar,
   } = useContagemFlow(imageUri, cameraPitch);
-  const [devOptions, updateDevOptions] = useDevAnalysisOptions();
-  const [showLabDrawer, setShowLabDrawer] = useState(false);
 
   const onSalvar = async () => {
-    if (foraDoHorario) {
+    if (!estaDentroHorarioPermitido(regra)) {
       Alert.alert(
         'Fora do Horário Permitido',
         `A regra operacional vigente permite registros apenas no horário: ${formatarJanelaHorario(regra)}.`,
@@ -111,22 +119,32 @@ export function ResultScreen({ route, navigation }: Props) {
   }
 
   const { resultado } = state;
-  const houveAlteracao = confirmado !== resultado.total;
+  const houveAlteracao = divergenciaPercentual > 0;
+  const classesEditor = CLASS_NAMES.map((label, classId) => ({ label, classId })).filter(
+    c => c.label !== 'Brown-Fold-Table' && c.label !== 'table_joint',
+  );
+  const methodActive = resultado.method ?? devOptions.method;
+  const modeLabel =
+    methodActive === 'sahi'
+      ? `SAHI ${(resultado.sahiMode ?? devOptions.sahi.mode).toUpperCase()}`
+      : 'STANDARD';
+  const showDiagOverlay = devOptions.showRawBoxes || devOptions.showRowDiagnostics;
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Barra de telemetria e alternância rápida do Dev Lab */}
         <View style={styles.labBar}>
           <View style={styles.labMeta}>
             <Text style={styles.labMetaTitle}>
-              {MODEL_CATALOG[resultado.modelKey ?? devOptions.modelKey].shortLabel} •{' '}
-              {(resultado.method ?? devOptions.method).toUpperCase()}
-              {resultado.tileCount && resultado.tileCount > 1 ? ` (${resultado.tileCount} passes)` : ''}
+              {MODEL_CATALOG[resultado.modelKey ?? devOptions.modelKey].shortLabel} • {modeLabel}
+              {resultado.tileCount && resultado.tileCount > 1
+                ? ` (${resultado.tileCount} passes)`
+                : ''}
             </Text>
             <Text style={styles.labMetaSub}>
-              IA: {resultado.inferenceMs ?? resultado.duracaoMs} ms | Pós: {resultado.postprocessMs ?? 0} ms |{' '}
-              Brutas: {resultado.rawDetections?.length ?? resultado.total} | Assumidas s/ IA:{' '}
+              IA: {resultado.inferenceMs ?? resultado.duracaoMs} ms | Pós:{' '}
+              {resultado.postprocessMs ?? 0} ms | Brutas:{' '}
+              {resultado.rawDetections?.length ?? resultado.total} | Assumidas s/ IA:{' '}
               {resultado.assumedNoAiCount ?? 0}
             </Text>
           </View>
@@ -159,33 +177,54 @@ export function ResultScreen({ route, navigation }: Props) {
           </View>
         )}
 
-        {/* Contêiner da Imagem + Caixas + Placar */}
         <View style={styles.imageWrapper}>
-          <DetectionOverlay 
-            uri={imageUri} 
-            detections={detections}
-            rawDetections={resultado.rawDetections}
-            diagnostics={resultado.diagnostics}
-            showRawBoxes={devOptions.showRawBoxes}
-            showRowDiagnostics={devOptions.showRowDiagnostics}
-            layoutMode={devOptions.markerLayoutMode}
-            onAdicionarMarcador={adicionarMarcador}
-            onRemoverMarcador={removerMarcador}
-            cameraPitch={cameraPitch} 
-            cameraRoll={cameraRoll} 
-          />
+          {showDiagOverlay ? (
+            <DetectionOverlay
+              uri={imageUri}
+              detections={detections}
+              rawDetections={resultado.rawDetections}
+              diagnostics={resultado.diagnostics}
+              showRawBoxes={devOptions.showRawBoxes}
+              showRowDiagnostics={devOptions.showRowDiagnostics}
+              layoutMode={devOptions.markerLayoutMode}
+              onAdicionarMarcador={adicionarMarcador}
+              onRemoverMarcador={removerMarcador}
+              cameraPitch={cameraPitch}
+              cameraRoll={cameraRoll}
+            />
+          ) : (
+            <DetectionPreview
+              uri={imageUri}
+              detections={detections}
+              cameraPitch={cameraPitch}
+              frame={resultado.frame}
+              layoutMode={devOptions.markerLayoutMode}
+              onOpen={() => setEditorOpen(true)}
+            />
+          )}
         </View>
         <Text style={styles.muted}>
-          Toque em um número para removê-lo ou em uma área vazia para adicionar.
+          {showDiagOverlay
+            ? 'Modo diagnóstico ativo. Desative boxes/filas para abrir o editor avançado.'
+            : 'Toque na imagem para revisar as detecções.'}
         </Text>
-        <Text style={styles.label}>Ajuste manual da contagem total:</Text>
-        <View style={styles.row}>
-          <PrimaryButton label="−" onPress={() => ajustar(-1)} variant="ghost" />
-          <Text style={styles.big}>{confirmado}</Text>
-          <PrimaryButton label="+" onPress={() => ajustar(1)} variant="ghost" />
-        </View>
+        {editorOpen && !showDiagOverlay && (
+          <DetectionEditor
+            uri={imageUri}
+            detections={detections}
+            aiDetections={resultado.detections}
+            cameraPitch={cameraPitch}
+            frame={resultado.frame}
+            layoutMode={devOptions.markerLayoutMode}
+            classes={classesEditor}
+            onCancel={() => setEditorOpen(false)}
+            onSave={next => {
+              aplicarDeteccoes(next);
+              setEditorOpen(false);
+            }}
+          />
+        )}
 
-        {/* Bloco de Horário Operacional */}
         {foraDoHorario && (
           <View style={[styles.cardAlerta, styles.bordaPerigo]}>
             <Text style={[styles.tituloAlerta, { color: theme.colors.danger }]}>
@@ -197,7 +236,6 @@ export function ResultScreen({ route, navigation }: Props) {
           </View>
         )}
 
-        {/* Bloco de Divergência e Justificativa */}
         {houveAlteracao && (
           <View
             style={[
@@ -207,9 +245,14 @@ export function ResultScreen({ route, navigation }: Props) {
             <Text
               style={[
                 styles.tituloAlerta,
-                { color: exigeJustificativa || excedeLimiteManual ? theme.colors.danger : theme.colors.text },
+                {
+                  color:
+                    exigeJustificativa || excedeLimiteManual
+                      ? theme.colors.danger
+                      : theme.colors.text,
+                },
               ]}>
-              Ajuste manual: {divergenciaPercentual.toFixed(1)}%
+              Maior ajuste por classe: {divergenciaPercentual.toFixed(1)}%
               {excedeLimiteManual
                 ? ` (Excede limite máximo de ${regra.limiteEdicaoManualPct}% — envio bloqueado)`
                 : exigeJustificativa
@@ -243,8 +286,16 @@ export function ResultScreen({ route, navigation }: Props) {
           onPress={onSalvar}
           disabled={saving}
         />
-        <PlacarDeteccoes resultado={resultado} />
-        
+        <PlacarDeteccoes
+          resultado={{
+            ...resultado,
+            total: confirmado,
+            porClasse: {
+              ...Object.fromEntries(Object.keys(resultado.porClasse).map(label => [label, 0])),
+              ...porClasseConfirmada,
+            },
+          }}
+        />
       </ScrollView>
     </GestureHandlerRootView>
   );
@@ -253,18 +304,20 @@ export function ResultScreen({ route, navigation }: Props) {
 const styles = StyleSheet.create({
   containerFlex: { flex: 1 },
   content: { padding: theme.spacing.md, gap: theme.spacing.md, paddingBottom: 40 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: theme.spacing.md, padding: theme.spacing.lg },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    padding: theme.spacing.lg,
+  },
   imageWrapper: {
     position: 'relative',
     width: '100%',
     marginBottom: theme.spacing.md,
   },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: theme.colors.surface, borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.sm },
-  label: { color: theme.colors.text, fontSize: theme.font.body, fontWeight: '600' },
   muted: { color: theme.colors.muted, fontSize: 14 },
   error: { color: theme.colors.danger, textAlign: 'center' },
-  big: { color: theme.colors.text, fontSize: theme.font.big, fontWeight: '700' },
-
   cardAlerta: {
     backgroundColor: theme.colors.surface,
     padding: theme.spacing.md,

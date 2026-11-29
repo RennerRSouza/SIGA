@@ -47,6 +47,15 @@ function parseHoraParaMinutos(hhmm: string | null | undefined): number | null {
   return h * 60 + min;
 }
 
+// Mesmo fuso usado pelo Django ao validar data_hora_inicio.
+const horarioDjango = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 export function estaDentroHorarioPermitido(
   regra: RegraOperacionalLocal,
   agora: Date = new Date(),
@@ -56,7 +65,9 @@ export function estaDentroHorarioPermitido(
   if (minInicio === null || minFim === null) {
     return true;
   }
-  const minAtual = agora.getHours() * 60 + agora.getMinutes();
+  const partes = Object.fromEntries(horarioDjango.formatToParts(agora).map(({type, value}) => [type, value]));
+  const minAtual = Number(partes.hour) * 60 + Number(partes.minute) +
+    (Number(partes.second) + agora.getUTCMilliseconds() / 1000) / 60;
   if (minInicio <= minFim) {
     return minAtual >= minInicio && minAtual <= minFim;
   }

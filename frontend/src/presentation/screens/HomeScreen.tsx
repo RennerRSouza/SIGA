@@ -14,8 +14,8 @@ import {
 } from 'react-native';
 import {useCameraPermission} from 'react-native-vision-camera';
 import Geolocation from '@react-native-community/geolocation';
-import {container} from '../../core/di/container';
 import {useDevAnalysisOptions} from '../../core/ai/devLabConfig';
+import {container} from '../../core/di/container';
 import {pickImage} from '../../core/gallery/pickImage';
 import {
   DEFAULT_REGRA_OPERACIONAL,
@@ -120,7 +120,7 @@ export function HomeScreen({navigation}: Props) {
         <View style={styles.header}>
           <View>
             <Text style={styles.greeting}>SIGA Dev Lab</Text>
-            <Text style={styles.subtitle}>Testes de IA (SAHI / Modelos)</Text>
+            <Text style={styles.subtitle}>Laboratório de Testes • com.yolocounterapp.dev</Text>
           </View>
           <TouchableOpacity
             style={styles.configButton}
@@ -134,8 +134,6 @@ export function HomeScreen({navigation}: Props) {
             </View>
           </TouchableOpacity>
         </View>
-
-        <DevLabControls options={devOptions} onChange={updateDevOptions} />
 
         <Text style={styles.sectionTitle}>Nova Contagem</Text>
         <View style={styles.actionRow}>
@@ -155,25 +153,24 @@ export function HomeScreen({navigation}: Props) {
           </TouchableOpacity>
         </View>
 
+        <DevLabControls options={devOptions} onChange={updateDevOptions} />
+
         <View
           style={[
             styles.ruleCard,
             !estaDentroHorarioPermitido(regra) && styles.ruleCardWarn,
           ]}>
           <View style={styles.ruleHeader}>
-            <Text style={styles.ruleTitle}>
-              Regra Operacional (v{regra.versao})
-            </Text>
-            <Text style={styles.ruleBadge}>
-              {regra.tipoOperadorAlvo}
-            </Text>
+            <Text style={styles.ruleTitle}>Regra Operacional (v{regra.versao})</Text>
+            <Text style={styles.ruleBadge}>{regra.tipoOperadorAlvo}</Text>
           </View>
           <Text style={styles.ruleMeta}>
             Auditoria: {regra.toleranciaErroIaPct}% • Edição máx.: {regra.limiteEdicaoManualPct}%
             {regra.bloquearExcessoEdicao ? ' (Trava ativa)' : ''}
           </Text>
           <Text style={styles.ruleMeta}>
-            Justificativa: {regra.exigeJustificativa ? 'Obrigatória acima da margem' : 'Opcional'} • Horário: {formatarJanelaHorario(regra)}
+            Justificativa: {regra.exigeJustificativa ? 'Obrigatória acima da margem' : 'Opcional'} • Horário:{' '}
+            {formatarJanelaHorario(regra)}
           </Text>
           {!estaDentroHorarioPermitido(regra) && (
             <Text style={styles.ruleWarnText}>
@@ -194,14 +191,13 @@ export function HomeScreen({navigation}: Props) {
         ) : (
           contagensRecentes.map(item => {
             const dataFormatada = new Date(item.criadoEm).toLocaleString();
-
             const local = item.endereco
               ? item.endereco
               : item.latitude && item.longitude
                 ? `${item.latitude.toFixed(5)}, ${item.longitude.toFixed(5)}`
                 : 'Local não identificado';
 
-            const resumoItens = Object.entries(item.porClasse)
+            const resumoItens = Object.entries(item.porClasseConfirmada ?? item.porClasse)
               .map(([classe, qtd]) => `${qtd}x ${classe.replace(/_/g, ' ')}`)
               .join(', ');
 
@@ -260,7 +256,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   greeting: {fontSize: 24, fontWeight: 'bold', color: '#1A1A1A'},
-  subtitle: {fontSize: 14, color: '#666', marginTop: 4},
+  subtitle: {fontSize: 13, color: '#64748B', marginTop: 4},
   configButton: {alignItems: 'center'},
   avatarContainer: {
     width: 48,
@@ -320,7 +316,7 @@ const styles = StyleSheet.create({
   },
   sectionTitleNoMargin: {fontSize: 18, fontWeight: '600', color: '#1A1A1A'},
   emptyText: {color: '#999', fontSize: 14, fontStyle: 'italic', textAlign: 'center', marginTop: 16},
-  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32},
+  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16},
   actionCard: {
     flex: 1,
     backgroundColor: '#FFFFFF',

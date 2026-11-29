@@ -320,14 +320,16 @@ describe('estaDentroHorarioPermitido', () => {
 
   it('valida janela diurna corretamente', () => {
     const diurna = {...baseRegra, horarioInicio: '08:00', horarioFim: '18:00'};
-    expect(estaDentroHorarioPermitido(diurna, new Date(2026, 10, 21, 10, 30))).toBe(true);
-    expect(estaDentroHorarioPermitido(diurna, new Date(2026, 10, 21, 20, 0))).toBe(false);
+    expect(estaDentroHorarioPermitido(diurna, new Date('2026-11-21T10:30:00-03:00'))).toBe(true);
+    expect(estaDentroHorarioPermitido(diurna, new Date('2026-11-21T18:00:00-03:00'))).toBe(true);
+    expect(estaDentroHorarioPermitido(diurna, new Date('2026-11-21T18:00:00.001-03:00'))).toBe(false);
+    expect(estaDentroHorarioPermitido(diurna, new Date('2026-11-21T20:00:00-03:00'))).toBe(false);
   });
 
   it('valida turno noturno cruzando meia-noite corretamente', () => {
     const noturna = {...baseRegra, horarioInicio: '22:00', horarioFim: '06:00'};
-    expect(estaDentroHorarioPermitido(noturna, new Date(2026, 10, 21, 23, 30))).toBe(true);
-    expect(estaDentroHorarioPermitido(noturna, new Date(2026, 10, 21, 2, 15))).toBe(true);
-    expect(estaDentroHorarioPermitido(noturna, new Date(2026, 10, 21, 12, 0))).toBe(false);
+    expect(estaDentroHorarioPermitido(noturna, new Date('2026-11-21T23:30:00-03:00'))).toBe(true);
+    expect(estaDentroHorarioPermitido(noturna, new Date('2026-11-21T02:15:00-03:00'))).toBe(true);
+    expect(estaDentroHorarioPermitido(noturna, new Date('2026-11-21T12:00:00-03:00'))).toBe(false);
   });
 });

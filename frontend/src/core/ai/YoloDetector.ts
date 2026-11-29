@@ -3,7 +3,6 @@ import { Image, Platform } from 'react-native';
 import RNFS from 'react-native-fs';
 import { Detection } from '../../domain/entities/Detection';
 import { ObjectDetector } from '../../domain/repositories/ObjectDetector';
-import { decodeImageRgbaForSahi, preprocessImage } from './imagePreprocess';
 import {
   DEFAULT_DEV_ANALYSIS_OPTIONS,
   DevAnalysisOptions,
@@ -12,6 +11,8 @@ import {
   getDevAnalysisOptions,
   mergeDevAnalysisOptions,
 } from './devLabConfig';
+import { decodeImageRgbaForSahi, preprocessImage } from './imagePreprocess';
+import { getProductionReadinessErrors } from './inventoryContractValidator';
 import {
   CLASS_NAMES,
   CLASS_SCORE_THRESHOLDS,
@@ -20,23 +21,20 @@ import {
   NORMALIZED_COORDS,
   SCORE_THRESHOLD,
 } from './modelConfig';
-import { decodeYolo } from './yoloPostprocess';
-import { getProductionReadinessErrors } from './inventoryContractValidator';
 import {
   buildLetterboxTensorFromRgba,
   computeSahiTiles,
+  computeSahiTop3x2Tiles,
   remapTileDetectionsToFullImage,
   stitchSahiDetections,
 } from './sahiInference';
+import { decodeYolo } from './yoloPostprocess';
 
 function getModelAsset(modelKey: ModelKey): number {
-  switch (modelKey) {
-    case 'yolo26n':
-      return require('../../../assets/models/yolo26n.tflite');
-    case 'yolo26s':
-    default:
-      return require('../../../assets/models/yolo.tflite');
+  if (modelKey === 'yolo26n') {
+    return require('../../../assets/models/yolo26n.tflite');
   }
+  return require('../../../assets/models/yolo.tflite');
 }
 
 export class YoloDetector implements ObjectDetector {
@@ -47,8 +45,8 @@ export class YoloDetector implements ObjectDetector {
     const cached = this.models.get(modelKey);
     if (cached) return Promise.resolve(cached);
 
-    const inFlight = this.loading.get(modelKey);
-    if (inFlight) return inFlight;
+    const existingPromise = this.loading.get(modelKey);
+    if (existingPromise) return existingPromise;
 
     const promise = (async () => {
       let finalSource = '';
@@ -143,9 +141,12 @@ export class YoloDetector implements ObjectDetector {
       );
     }
 
-    // SAHI: decodifica RGBA uma vez e executa tiles fatiados com sobreposição + stitch NMS global
+    // SAHI: decodifica RGBA uma vez e executa tiles fatiados (2x2, Topo 3x2 ou 3x3) + stitch NMS global
     const decoded = await decodeImageRgbaForSahi(imageUri, 1280);
-    const tiles = computeSahiTiles(decoded.width, decoded.height, opts.sahi);
+    const tiles =
+      opts.sahi.mode === 'top3x2'
+        ? computeSahiTop3x2Tiles(decoded.width, decoded.height, opts.sahi.overlapRatio)
+        : computeSahiTiles(decoded.width, decoded.height, opts.sahi);
     const collected: Detection[] = [];
 
     if (opts.sahi.includeFullImage) {

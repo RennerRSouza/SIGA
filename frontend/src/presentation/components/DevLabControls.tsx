@@ -5,6 +5,7 @@ import {
   DevAnalysisOptions,
   MODEL_CATALOG,
   ModelKey,
+  SahiMode,
 } from '../../core/ai/devLabConfig';
 
 interface DevLabControlsProps {
@@ -24,22 +25,21 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
 
   const selectMethod = (
     method: AnalysisMethod,
-    grid?: { gridRows: 2 | 3; gridCols: 2 | 3 },
+    sahiPatch?: { mode: SahiMode; gridRows: 2 | 3; gridCols: 2 | 3 },
   ) => {
-    if (grid) {
+    if (sahiPatch) {
       onChange({
         method,
-        sahi: { ...options.sahi, ...grid },
+        sahi: { ...options.sahi, ...sahiPatch },
       });
     } else {
       onChange({ method });
     }
   };
 
-  const isSahi2x2 =
-    options.method === 'sahi' && options.sahi.gridRows === 2 && options.sahi.gridCols === 2;
-  const isSahi3x3 =
-    options.method === 'sahi' && options.sahi.gridRows === 3 && options.sahi.gridCols === 3;
+  const isSahi2x2 = options.method === 'sahi' && options.sahi.mode === '2x2';
+  const isSahiTop3x2 = options.method === 'sahi' && options.sahi.mode === 'top3x2';
+  const isSahi3x3 = options.method === 'sahi' && options.sahi.mode === '3x3';
 
   return (
     <View style={[styles.card, compact && styles.cardCompact]}>
@@ -73,9 +73,9 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
       </View>
 
       <Text style={styles.sectionLabel}>Método de Análise</Text>
-      <View style={styles.chipRow}>
+      <View style={styles.methodGrid}>
         <TouchableOpacity
-          style={[styles.chip, options.method === 'standard' && styles.chipActive]}
+          style={[styles.chipMethod, options.method === 'standard' && styles.chipActive]}
           onPress={() => selectMethod('standard')}
           activeOpacity={0.8}>
           <Text
@@ -97,8 +97,8 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.chip, isSahi2x2 && styles.chipActive]}
-          onPress={() => selectMethod('sahi', { gridRows: 2, gridCols: 2 })}
+          style={[styles.chipMethod, isSahi2x2 && styles.chipActive]}
+          onPress={() => selectMethod('sahi', { mode: '2x2', gridRows: 2, gridCols: 2 })}
           activeOpacity={0.8}>
           <Text style={[styles.chipTitle, isSahi2x2 && styles.chipTitleActive]}>
             SAHI 2×2
@@ -111,8 +111,22 @@ export const DevLabControls: React.FC<DevLabControlsProps> = ({
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.chip, isSahi3x3 && styles.chipActive]}
-          onPress={() => selectMethod('sahi', { gridRows: 3, gridCols: 3 })}
+          style={[styles.chipMethod, isSahiTop3x2 && styles.chipActive]}
+          onPress={() => selectMethod('sahi', { mode: 'top3x2', gridRows: 3, gridCols: 2 })}
+          activeOpacity={0.8}>
+          <Text style={[styles.chipTitle, isSahiTop3x2 && styles.chipTitleActive]}>
+            SAHI Topo 3×2
+          </Text>
+          {!compact && (
+            <Text style={[styles.chipSub, isSahiTop3x2 && styles.chipSubActive]}>
+              6 topo + 2 base + full
+            </Text>
+          )}
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.chipMethod, isSahi3x3 && styles.chipActive]}
+          onPress={() => selectMethod('sahi', { mode: '3x3', gridRows: 3, gridCols: 3 })}
           activeOpacity={0.8}>
           <Text style={[styles.chipTitle, isSahi3x3 && styles.chipTitleActive]}>
             SAHI 3×3
@@ -258,8 +272,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
   },
+  methodGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   chip: {
     flex: 1,
+    backgroundColor: '#1E293B',
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+  },
+  chipMethod: {
+    width: '48%',
+    flexGrow: 1,
     backgroundColor: '#1E293B',
     borderRadius: 10,
     paddingVertical: 8,

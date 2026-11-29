@@ -3,9 +3,11 @@ import type { MarkerLayoutMode } from './markerLayout';
 
 export type ModelKey = 'yolo26s' | 'yolo26n';
 export type AnalysisMethod = 'standard' | 'sahi';
+export type SahiMode = '2x2' | 'top3x2' | '3x3';
 export type { MarkerLayoutMode };
 
 export interface SahiConfig {
+  mode: SahiMode;
   gridRows: 2 | 3;
   gridCols: 2 | 3;
   overlapRatio: number;
@@ -53,6 +55,7 @@ export const DEFAULT_DEV_ANALYSIS_OPTIONS: DevAnalysisOptions = {
   modelKey: 'yolo26s',
   method: 'standard',
   sahi: {
+    mode: '2x2',
     gridRows: 2,
     gridCols: 2,
     overlapRatio: 0.2,
@@ -93,13 +96,32 @@ export function mergeDevAnalysisOptions(
   if (!patch) {
     return cloneOptions(base);
   }
+  const patchedSahi = patch.sahi;
+  let nextSahi: SahiConfig = {
+    ...base.sahi,
+    ...(patchedSahi ?? {}),
+  };
+
+  if (patchedSahi?.mode === 'top3x2') {
+    nextSahi = { ...nextSahi, mode: 'top3x2', gridRows: 3, gridCols: 2 };
+  } else if (patchedSahi?.mode === '2x2') {
+    nextSahi = { ...nextSahi, mode: '2x2', gridRows: 2, gridCols: 2 };
+  } else if (patchedSahi?.mode === '3x3') {
+    nextSahi = { ...nextSahi, mode: '3x3', gridRows: 3, gridCols: 3 };
+  } else if (patchedSahi && !patchedSahi.mode) {
+    if (nextSahi.gridRows === 3 && nextSahi.gridCols === 3) {
+      nextSahi.mode = '3x3';
+    } else if (nextSahi.gridRows === 3 && nextSahi.gridCols === 2) {
+      nextSahi.mode = 'top3x2';
+    } else {
+      nextSahi.mode = '2x2';
+    }
+  }
+
   return {
     ...base,
     ...patch,
-    sahi: {
-      ...base.sahi,
-      ...(patch.sahi ?? {}),
-    },
+    sahi: nextSahi,
   };
 }
 

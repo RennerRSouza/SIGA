@@ -3,6 +3,7 @@ import {ObjectDetector} from '../repositories/ObjectDetector';
 import {decodeImageRgbaForSahi} from '../../core/ai/imagePreprocess';
 import {ImageRgbaBuffer} from '../../core/ai/screwScanner';
 import {
+  OrientationFrame,
   TableRowFilterDiagnostics,
   filtrarEParearDeteccoesComDiagnostico,
 } from '../../core/ai/tableRowFilter';
@@ -10,6 +11,7 @@ import {
   AnalysisMethod,
   DevAnalysisOptions,
   ModelKey,
+  SahiMode,
   getDevAnalysisOptions,
   mergeDevAnalysisOptions,
 } from '../../core/ai/devLabConfig';
@@ -24,9 +26,11 @@ export interface ResultadoContagem {
   duracaoMs: number;
   rawDetections?: Detection[];
   diagnostics?: TableRowFilterDiagnostics;
+  frame?: OrientationFrame;
   assumedNoAiCount?: number;
   modelKey?: ModelKey;
   method?: AnalysisMethod;
+  sahiMode?: SahiMode;
   inferenceMs?: number;
   postprocessMs?: number;
   tileCount?: number;
@@ -82,9 +86,11 @@ export class ContarObjetos {
     }
 
     const totalAjustado = Object.values(porClasse).reduce((acc, count) => acc + count, 0);
+    const sahiTileCount =
+      opts.sahi.mode === 'top3x2' ? 8 : opts.sahi.gridRows * opts.sahi.gridCols;
     const tileCount =
       opts.method === 'sahi'
-        ? opts.sahi.gridRows * opts.sahi.gridCols + (opts.sahi.includeFullImage ? 1 : 0)
+        ? sahiTileCount + (opts.sahi.includeFullImage ? 1 : 0)
         : 1;
 
     return {
@@ -94,9 +100,11 @@ export class ContarObjetos {
       duracaoMs: Date.now() - inicio,
       rawDetections: detectionsVisiveis,
       diagnostics,
+      frame: diagnostics?.frame,
       assumedNoAiCount,
       modelKey: opts.modelKey,
       method: opts.method,
+      sahiMode: opts.method === 'sahi' ? opts.sahi.mode : undefined,
       inferenceMs,
       postprocessMs,
       tileCount,

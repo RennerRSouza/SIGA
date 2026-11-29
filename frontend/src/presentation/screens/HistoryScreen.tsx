@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import {container} from '../../core/di/container';
 import {theme} from '../../core/theme';
+import {maxDivergence} from '../../core/utils/detectionEditorState';
+import {classDisplayName} from '../components/DetectionMarkerLayer';
 import {useHistorico} from '../hooks/useHistorico';
 
 export function HistoryScreen() {
@@ -122,7 +124,15 @@ export function HistoryScreen() {
                 </TouchableOpacity>
               )}
 
-              {item.totalConfirmado !== item.totalDetectado && (
+              {item.porClasseConfirmada && (
+                <Text style={styles.muted}>
+                  {[...new Set([...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada)])]
+                    .map(label => `${classDisplayName(label)}: ${item.porClasseConfirmada?.[label] ?? 0}`)
+                    .join(' • ')}
+                </Text>
+              )}
+              {(item.totalConfirmado !== item.totalDetectado ||
+                (item.porClasseConfirmada && maxDivergence(item.porClasse, item.porClasseConfirmada) > 0)) && (
                 <Text style={styles.muted}>corrigido (IA: {item.totalDetectado})</Text>
               )}
             </View>

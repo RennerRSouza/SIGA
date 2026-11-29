@@ -1,6 +1,7 @@
 import {
   buildLetterboxTensorFromRgba,
   computeSahiTiles,
+  computeSahiTop3x2Tiles,
   remapTileDetectionsToFullImage,
   stitchSahiDetections,
 } from '../src/core/ai/sahiInference';
@@ -20,9 +21,27 @@ describe('sahiInference (SAHI slicing + remapping + stitch NMS)', () => {
     expect(tiles[0].y).toBe(0);
     expect(tiles[3].x + tiles[3].width).toBe(1000);
     expect(tiles[3].y + tiles[3].height).toBe(800);
-    // Deve haver sobreposição entre col 0 e col 1
     expect(tiles[0].x + tiles[0].width).toBeGreaterThan(tiles[1].x);
     expect(tiles[0].y + tiles[0].height).toBeGreaterThan(tiles[2].y);
+  });
+
+  it('gera grade híbrida Topo 3x2 com 8 tiles (3x2 topo 0..58% + 1x2 base 45..100%) em paridade com run_eval.py', () => {
+    const imgW = 3000;
+    const imgH = 4000;
+    const tiles = computeSahiTop3x2Tiles(imgW, imgH, 0.2);
+
+    expect(tiles).toHaveLength(8);
+    // Primeiros 6 tiles cobrem a região superior 0..58% (2320 px) em 3 linhas x 2 colunas
+    expect(tiles[0].y).toBe(0);
+    expect(tiles[5].y + tiles[5].height).toBe(Math.round(imgH * 0.58));
+    expect(tiles[5].x + tiles[5].width).toBe(imgW);
+
+    // Últimos 2 tiles cobrem a região inferior 45%..100% (1800..4000 px) em 1 linha x 2 colunas
+    expect(tiles[6].row).toBe(3);
+    expect(tiles[6].col).toBe(0);
+    expect(tiles[6].y).toBe(Math.round(imgH * 0.45));
+    expect(tiles[7].x + tiles[7].width).toBe(imgW);
+    expect(tiles[7].y + tiles[7].height).toBe(imgH);
   });
 
   it('constrói tensor letterboxed com padding configurável (0 ou 114/255) e tamanho exato', () => {
@@ -47,9 +66,7 @@ describe('sahiInference (SAHI slicing + remapping + stitch NMS)', () => {
     expect(meta.resizedH).toBe(32);
     expect(meta.offsetX).toBe(0);
     expect(meta.offsetY).toBe(16);
-    // Linha 0 é área de padding superior
     expect(tensor[0]).toBeCloseTo(padGray, 4);
-    // Centro (y=32, x=32) pertence à imagem branca (1.0)
     expect(tensor[32 * 64 + 32]).toBeCloseTo(1.0, 4);
   });
 
@@ -61,7 +78,7 @@ describe('sahiInference (SAHI slicing + remapping + stitch NMS)', () => {
 
     const tileDets: Detection[] = [
       {
-        box: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 }, // centro (0.5, 0.5) no tile
+        box: { x: 0.4, y: 0.4, width: 0.2, height: 0.2 },
         score: 0.9,
         classId: 3,
         label: 'table_joint',
@@ -70,7 +87,6 @@ describe('sahiInference (SAHI slicing + remapping + stitch NMS)', () => {
 
     const remapped = remapTileDetectionsToFullImage(tileDets, tile, meta, imgW, imgH, 640);
     expect(remapped).toHaveLength(1);
-    // Centro no tile (0.5, 0.5) de [500..1000] = (750, 750) na imagem 1000x1000 => (0.75, 0.75)
     const cx = remapped[0].box.x + remapped[0].box.width / 2;
     const cy = remapped[0].box.y + remapped[0].box.height / 2;
     expect(cx).toBeCloseTo(0.75, 2);
