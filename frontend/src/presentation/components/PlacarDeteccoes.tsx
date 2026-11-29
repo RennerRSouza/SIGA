@@ -12,7 +12,7 @@ interface PlacarProps {
 }
 
 export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado }) => {
-  if (!resultado || resultado.total === 0) return null;
+  if (!resultado) return null;
 
   return (
     <View style={styles.container}>

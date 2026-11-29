@@ -3,7 +3,8 @@ export interface Contagem {
   imageUri: string;
   totalDetectado: number;   // O que a IA YOLO detectou
   totalConfirmado: number;  // O que o operador confirmou/ajustou manualmente
-  porClasse: Record<string, number>;
+  porClasse: Record<string, number>; // Quantidades originais da IA
+  porClasseConfirmada?: Record<string, number>; // Ausente em registros legados
   modeloVersao: string;
   criadoEm: number;        // Timestamp (epoch ms)
   sincronizado: boolean;

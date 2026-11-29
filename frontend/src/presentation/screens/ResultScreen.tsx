@@ -12,8 +12,9 @@ import {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
-import { formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
-import { DetectionOverlay } from '../components/DetectionOverlay';
+import { estaDentroHorarioPermitido, formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
+import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
+import { CLASS_NAMES } from '../../core/ai/modelConfig';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
@@ -23,10 +24,10 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
   const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco } = route.params;
+  const [editorOpen, setEditorOpen] = React.useState(false);
   const {
     state,
     confirmado,
-    ajustar,
     salvar,
     saving,
     justificativa,
@@ -37,12 +38,12 @@ export function ResultScreen({ route, navigation }: Props) {
     foraDoHorario,
     regra,
     detections,
-    adicionarMarcador,
-    removerMarcador,
+    aplicarDeteccoes,
+    porClasseConfirmada,
   } = useContagemFlow(imageUri, cameraPitch);
 
   const onSalvar = async () => {
-    if (foraDoHorario) {
+    if (!estaDentroHorarioPermitido(regra)) {
       Alert.alert(
         'Fora do Horário Permitido',
         `A regra operacional vigente permite registros apenas no horário: ${formatarJanelaHorario(regra)}.`,
@@ -106,7 +107,11 @@ export function ResultScreen({ route, navigation }: Props) {
   }
 
   const { resultado } = state;
-  const houveAlteracao = confirmado !== resultado.total;
+  const houveAlteracao = divergenciaPercentual > 0;
+  // Junções existentes podem ser removidas, mas são geradas pelo pareamento da IA.
+  const classesEditor = CLASS_NAMES.map((label, classId) => ({label, classId})).filter(c =>
+    c.label !== 'Brown-Fold-Table' && c.label !== 'table_joint',
+  );
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
@@ -114,24 +119,13 @@ export function ResultScreen({ route, navigation }: Props) {
         
         {/* Contêiner da Imagem + Caixas + Placar */}
         <View style={styles.imageWrapper}>
-          <DetectionOverlay 
-            uri={imageUri} 
-            detections={detections}
-            onAdicionarMarcador={adicionarMarcador}
-            onRemoverMarcador={removerMarcador}
-            cameraPitch={cameraPitch} 
-            cameraRoll={cameraRoll} 
-          />
+          <DetectionPreview uri={imageUri} detections={detections} cameraPitch={cameraPitch} onOpen={() => setEditorOpen(true)} />
         </View>
         <Text style={styles.muted}>
-          Toque em um número para removê-lo ou em uma área vazia para adicionar.
+          Toque na imagem para revisar as detecções.
         </Text>
-        <Text style={styles.label}>Ajuste manual da contagem total:</Text>
-        <View style={styles.row}>
-          <PrimaryButton label="−" onPress={() => ajustar(-1)} variant="ghost" />
-          <Text style={styles.big}>{confirmado}</Text>
-          <PrimaryButton label="+" onPress={() => ajustar(1)} variant="ghost" />
-        </View>
+        {editorOpen && <DetectionEditor uri={imageUri} detections={detections} aiDetections={resultado.detections} cameraPitch={cameraPitch} classes={classesEditor}
+          onCancel={() => setEditorOpen(false)} onSave={next => {aplicarDeteccoes(next); setEditorOpen(false);}} />}
 
         {/* Bloco de Horário Operacional */}
         {foraDoHorario && (
@@ -157,7 +151,7 @@ export function ResultScreen({ route, navigation }: Props) {
                 styles.tituloAlerta,
                 { color: exigeJustificativa || excedeLimiteManual ? theme.colors.danger : theme.colors.text },
               ]}>
-              Ajuste manual: {divergenciaPercentual.toFixed(1)}%
+              Maior ajuste por classe: {divergenciaPercentual.toFixed(1)}%
               {excedeLimiteManual
                 ? ` (Excede limite máximo de ${regra.limiteEdicaoManualPct}% — envio bloqueado)`
                 : exigeJustificativa
@@ -191,7 +185,7 @@ export function ResultScreen({ route, navigation }: Props) {
           onPress={onSalvar}
           disabled={saving}
         />
-        <PlacarDeteccoes resultado={resultado} />
+        <PlacarDeteccoes resultado={{...resultado, total: confirmado, porClasse: {...Object.fromEntries(Object.keys(resultado.porClasse).map(label => [label, 0])), ...porClasseConfirmada}}} />
         
       </ScrollView>
     </GestureHandlerRootView>
@@ -207,11 +201,8 @@ const styles = StyleSheet.create({
     width: '100%',
     marginBottom: theme.spacing.md,
   },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: theme.colors.surface, borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.sm },
-  label: { color: theme.colors.text, fontSize: theme.font.body, fontWeight: '600' },
   muted: { color: theme.colors.muted, fontSize: 14 },
   error: { color: theme.colors.danger, textAlign: 'center' },
-  big: { color: theme.colors.text, fontSize: theme.font.big, fontWeight: '700' },
 
   cardAlerta: {
     backgroundColor: theme.colors.surface,

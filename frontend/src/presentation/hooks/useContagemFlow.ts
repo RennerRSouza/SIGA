@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 import {container} from '../../core/di/container';
-import {criarMarcadorManual} from '../../core/utils/marcadores';
+import {countByClass, maxDivergence, totalOf} from '../../core/utils/detectionEditorState';
 import {
   DEFAULT_REGRA_OPERACIONAL,
   RegraOperacionalLocal,
@@ -17,7 +17,6 @@ type State =
 
 export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   const [state, setState] = useState<State>({status: 'processing'});
-  const [confirmado, setConfirmado] = useState(0);
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
@@ -58,7 +57,6 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
           return;
         }
         setDetections(resultado.detections);
-        setConfirmado(resultado.total);
         setState({status: 'done', resultado});
       })
       .catch(e => !cancelled && setState({status: 'error', message: String(e?.message ?? e)}));
@@ -67,24 +65,10 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     };
   }, [imageUri, cameraPitch]);
 
-  const ajustar = useCallback((delta: number) => setConfirmado(v => Math.max(0, v + delta)), []);
-
-  // Toque em área vazia (falso negativo): +1 marcador e +1 no total confirmado
-  const adicionarMarcador = useCallback((x: number, y: number) => {
-    setDetections(prev => [...prev, criarMarcadorManual(x, y)]);
-    setConfirmado(v => v + 1);
-  }, []);
-
-  // Toque em marcador existente (falso positivo): -1 marcador e -1 no total confirmado
-  const removerMarcador = useCallback((index: number) => {
-    setDetections(prev => prev.filter((_, i) => i !== index));
-    setConfirmado(v => Math.max(0, v - 1));
-  }, []);
-
-  // Cálculo da divergência percentual entre IA e operador aplicando a regra sincronizada
-  const totalIA = state.status === 'done' ? state.resultado.total : 0;
-  const delta = Math.abs(confirmado - totalIA);
-  const divergenciaPercentual = totalIA > 0 ? (delta / totalIA) * 100 : (confirmado > 0 ? 100 : 0);
+  const aplicarDeteccoes = useCallback((next: Detection[]) => setDetections([...next]), []);
+  const porClasseConfirmada = countByClass(detections);
+  const confirmado = totalOf(porClasseConfirmada);
+  const divergenciaPercentual = maxDivergence(state.status === 'done' ? state.resultado.porClasse : {}, porClasseConfirmada);
   const exigeJustificativa = regra.exigeJustificativa && divergenciaPercentual > regra.toleranciaErroIaPct;
   const excedeLimiteManual = regra.bloquearExcessoEdicao && divergenciaPercentual > regra.limiteEdicaoManualPct;
   const foraDoHorario = !estaDentroHorarioPermitido(regra);
@@ -94,7 +78,8 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     if (state.status !== 'done') {
       return;
     }
-    if (!estaDentroHorarioPermitido(regra)) {
+    const criadoEm = Date.now();
+    if (!estaDentroHorarioPermitido(regra, new Date(criadoEm))) {
       throw new Error(
         `Contagem bloqueada fora do horário operacional permitido (${formatarJanelaHorario(regra)}).`,
       );
@@ -115,6 +100,8 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
         imageUri,
         resultado: state.resultado,
         totalConfirmado: confirmado,
+        porClasseConfirmada,
+        criadoEm,
         justificativa: justificativa.trim() || undefined,
         cameraPitch: pitchCaptura,
         cameraRoll,
@@ -129,6 +116,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     state,
     imageUri,
     confirmado,
+    porClasseConfirmada,
     justificativa,
     regra,
     exigeJustificativa,
@@ -139,7 +127,6 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   return {
     state,
     confirmado,
-    ajustar,
     salvar,
     saving,
     justificativa,
@@ -150,7 +137,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     foraDoHorario,
     regra,
     detections,
-    adicionarMarcador,
-    removerMarcador,
+    aplicarDeteccoes,
+    porClasseConfirmada,
   };
 }

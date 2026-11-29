@@ -28,18 +28,21 @@ const MIGRATIONS: string[] = [
      chave TEXT PRIMARY KEY,
      valor TEXT NOT NULL
    );`,
+  // Preserva as contagens originais e acrescenta as quantidades corrigidas.
+  `ALTER TABLE contagens ADD COLUMN por_classe_confirmada TEXT;`,
 ];
 
 export const db = open({name: 'contador.db'});
 
-// `await` funciona tanto se a versão do op-sqlite for síncrona quanto assíncrona.
 export async function runMigrations(): Promise<void> {
-  const res: any = await db.execute('PRAGMA user_version');
-  const rows = Array.isArray(res.rows) ? res.rows : res.rows?._array ?? [];
-  let version: number = rows[0]?.user_version ?? 0;
-  while (version < MIGRATIONS.length) {
-    await db.execute(MIGRATIONS[version]);
-    version += 1;
-    await db.execute(`PRAGMA user_version = ${version}`);
-  }
+  await db.transaction(async tx => {
+    const res = await tx.execute('PRAGMA user_version');
+    const rows = Array.isArray(res.rows) ? res.rows : (res.rows as {_array?: typeof res.rows})?._array ?? [];
+    let version = Number(rows[0]?.user_version ?? 0);
+    while (version < MIGRATIONS.length) {
+      await tx.execute(MIGRATIONS[version]);
+      version += 1;
+      await tx.execute(`PRAGMA user_version = ${version}`);
+    }
+  });
 }

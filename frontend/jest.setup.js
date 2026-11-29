@@ -17,11 +17,15 @@ jest.mock('react-native-fast-tflite', () => ({
 }));
 
 jest.mock('@op-engineering/op-sqlite', () => ({
-  open: jest.fn(() => ({
-    execute: jest.fn().mockResolvedValue({rows: {_array: []}}),
-    executeAsync: jest.fn().mockResolvedValue({rows: {_array: []}}),
-    close: jest.fn(),
-  })),
+  open: jest.fn(() => {
+    const execute = jest.fn().mockResolvedValue({rows: {_array: []}});
+    return {
+      execute,
+      executeAsync: execute,
+      transaction: jest.fn(async callback => callback({execute})),
+      close: jest.fn(),
+    };
+  }),
 }));
 
 jest.mock('@react-native-community/geolocation', () => ({

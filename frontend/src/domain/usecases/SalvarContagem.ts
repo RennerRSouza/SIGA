@@ -13,6 +13,8 @@ export class SalvarContagem {
     imageUri: string;
     resultado: ResultadoContagem;
     totalConfirmado: number;
+    porClasseConfirmada?: Record<string, number>;
+    criadoEm?: number;
     justificativa?: string;
     cameraPitch?: number | null;
     cameraRoll?: number | null;
@@ -24,14 +26,22 @@ export class SalvarContagem {
       throw new Error('O total confirmado não pode ser negativo.');
     }
 
+    if (params.porClasseConfirmada !== undefined) {
+      const valores = Object.values(params.porClasseConfirmada);
+      if (valores.some(v => !Number.isInteger(v) || v < 0) || valores.reduce((sum, v) => sum + v, 0) !== params.totalConfirmado) {
+        throw new Error('Quantidades confirmadas por classe inconsistentes com o total.');
+      }
+    }
+
     const contagem: Contagem = {
       id: this.gerarId(),
       imageUri: params.imageUri,
       totalDetectado: params.resultado.total,
       totalConfirmado: params.totalConfirmado,
       porClasse: params.resultado.porClasse,
+      porClasseConfirmada: params.porClasseConfirmada,
       modeloVersao: this.modeloVersao,
-      criadoEm: Date.now(),
+      criadoEm: params.criadoEm ?? Date.now(),
       sincronizado: false,
       justificativa: params.justificativa,
       cameraPitch: params.cameraPitch ?? null,

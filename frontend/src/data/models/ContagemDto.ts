@@ -6,6 +6,7 @@ export interface ContagemRow {
   total_detectado: number;
   total_confirmado: number;
   por_classe: string;
+  por_classe_confirmada?: string | null;
   modelo_versao: string;
   criado_em: number;
   sincronizado: number;
@@ -23,6 +24,7 @@ export const toRow = (c: Contagem): ContagemRow => ({
   total_detectado: c.totalDetectado,
   total_confirmado: c.totalConfirmado,
   por_classe: JSON.stringify(c.porClasse),
+  por_classe_confirmada: c.porClasseConfirmada === undefined ? null : JSON.stringify(c.porClasseConfirmada),
   modelo_versao: c.modeloVersao,
   criado_em: c.criadoEm,
   sincronizado: c.sincronizado ? 1 : 0,
@@ -40,6 +42,7 @@ export const fromRow = (r: ContagemRow): Contagem => ({
   totalDetectado: r.total_detectado,
   totalConfirmado: r.total_confirmado,
   porClasse: JSON.parse(r.por_classe),
+  porClasseConfirmada: r.por_classe_confirmada == null ? undefined : JSON.parse(r.por_classe_confirmada),
   modeloVersao: r.modelo_versao,
   criadoEm: r.criado_em,
   sincronizado: r.sincronizado === 1,

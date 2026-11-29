@@ -196,7 +196,7 @@ export function HomeScreen({navigation}: Props) {
                 ? `${item.latitude.toFixed(5)}, ${item.longitude.toFixed(5)}`
                 : 'Local não identificado';
 
-            const resumoItens = Object.entries(item.porClasse)
+            const resumoItens = Object.entries(item.porClasseConfirmada ?? item.porClasse)
               .map(([classe, qtd]) => `${qtd}x ${classe.replace(/_/g, ' ')}`)
               .join(', ');
 

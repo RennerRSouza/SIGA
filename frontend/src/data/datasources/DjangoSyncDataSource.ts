@@ -80,6 +80,18 @@ function toBase64(str: string): string {
 }
 
 export function montarItensPayload(c: Contagem): ItemSyncPayload[] {
+  if (c.porClasseConfirmada !== undefined) {
+    const labels = [...new Set([...Object.keys(c.porClasse), ...Object.keys(c.porClasseConfirmada)])];
+    if (labels.length > 0) {
+      return labels.map(codigo => ({
+        classe_codigo: codigo,
+        qtd_detectada_ia: c.porClasse[codigo] ?? 0,
+        qtd_confirmada_humano: c.porClasseConfirmada?.[codigo] ?? 0,
+        justificativa: c.justificativa || '',
+      }));
+    }
+  }
+  // Compatibilidade com registros antigos que não têm a confirmação por classe.
   const entries = Object.entries(c.porClasse);
   if (entries.length === 0) {
     return [
