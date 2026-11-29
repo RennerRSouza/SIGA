@@ -19,7 +19,6 @@ import {
   formatarJanelaHorario,
 } from '../../data/datasources/AppConfigDataSource';
 import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
-import { DetectionOverlay } from '../components/DetectionOverlay';
 import { DevLabControls } from '../components/DevLabControls';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
@@ -49,8 +48,6 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-    adicionarMarcador,
-    removerMarcador,
     reanalisar,
   } = useContagemFlow(imageUri, cameraPitch);
 
@@ -128,7 +125,6 @@ export function ResultScreen({ route, navigation }: Props) {
     methodActive === 'sahi'
       ? `SAHI ${(resultado.sahiMode ?? devOptions.sahi.mode).toUpperCase()}`
       : 'STANDARD';
-  const showDiagOverlay = devOptions.showRawBoxes || devOptions.showRowDiagnostics;
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
@@ -178,37 +174,23 @@ export function ResultScreen({ route, navigation }: Props) {
         )}
 
         <View style={styles.imageWrapper}>
-          {showDiagOverlay ? (
-            <DetectionOverlay
-              uri={imageUri}
-              detections={detections}
-              rawDetections={resultado.rawDetections}
-              diagnostics={resultado.diagnostics}
-              showRawBoxes={devOptions.showRawBoxes}
-              showRowDiagnostics={devOptions.showRowDiagnostics}
-              layoutMode={devOptions.markerLayoutMode}
-              onAdicionarMarcador={adicionarMarcador}
-              onRemoverMarcador={removerMarcador}
-              cameraPitch={cameraPitch}
-              cameraRoll={cameraRoll}
-            />
-          ) : (
-            <DetectionPreview
-              uri={imageUri}
-              detections={detections}
-              cameraPitch={cameraPitch}
-              frame={resultado.frame}
-              layoutMode={devOptions.markerLayoutMode}
-              onOpen={() => setEditorOpen(true)}
-            />
-          )}
+          <DetectionPreview
+            uri={imageUri}
+            detections={detections}
+            cameraPitch={cameraPitch}
+            frame={resultado.frame}
+            layoutMode={devOptions.markerLayoutMode}
+            rawDetections={resultado.rawDetections}
+            diagnostics={resultado.diagnostics}
+            showRawBoxes={devOptions.showRawBoxes}
+            showRowDiagnostics={devOptions.showRowDiagnostics}
+            onOpen={() => setEditorOpen(true)}
+          />
         </View>
         <Text style={styles.muted}>
-          {showDiagOverlay
-            ? 'Modo diagnóstico ativo. Desative boxes/filas para abrir o editor avançado.'
-            : 'Toque na imagem para revisar as detecções.'}
+          Toque na imagem para revisar as detecções (com zoom, edição por classe e diagnósticos).
         </Text>
-        {editorOpen && !showDiagOverlay && (
+        {editorOpen && (
           <DetectionEditor
             uri={imageUri}
             detections={detections}
@@ -216,6 +198,10 @@ export function ResultScreen({ route, navigation }: Props) {
             cameraPitch={cameraPitch}
             frame={resultado.frame}
             layoutMode={devOptions.markerLayoutMode}
+            rawDetections={resultado.rawDetections}
+            diagnostics={resultado.diagnostics}
+            showRawBoxes={devOptions.showRawBoxes}
+            showRowDiagnostics={devOptions.showRowDiagnostics}
             classes={classesEditor}
             onCancel={() => setEditorOpen(false)}
             onSave={next => {

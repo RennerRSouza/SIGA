@@ -1,3 +1,5 @@
+import React from 'react';
+import ReactTestRenderer from 'react-test-renderer';
 import {
   DEFAULT_DEV_ANALYSIS_OPTIONS,
   getDevAnalysisOptions,
@@ -6,6 +8,7 @@ import {
   updateDevAnalysisOptions,
 } from '../src/core/ai/devLabConfig';
 import { ContarObjetos } from '../src/domain/usecases/ContarObjetos';
+import { DetectionDiagnosticLayer } from '../src/presentation/components/DetectionDiagnosticLayer';
 
 describe('devLabConfig (SAHI 2x2, Topo 3x2, 3x3 e modelos Dev Lab)', () => {
   beforeEach(() => {
@@ -54,5 +57,68 @@ describe('devLabConfig (SAHI 2x2, Topo 3x2, 3x3 e modelos Dev Lab)', () => {
     expect(res.method).toBe('sahi');
     expect(res.sahiMode).toBe('top3x2');
     expect(res.tileCount).toBe(9);
+  });
+
+  it('renderiza DetectionDiagnosticLayer alinhado às dimensões reais da imagem', async () => {
+    let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        React.createElement(DetectionDiagnosticLayer, {
+          width: 300,
+          height: 400,
+          showRawBoxes: true,
+          showRowDiagnostics: true,
+          rawDetections: [
+            {
+              box: { x: 0.2, y: 0.3, width: 0.1, height: 0.1 },
+              score: 0.9,
+              classId: 3,
+              label: 'table_joint',
+            },
+          ],
+          diagnostics: {
+            orientationDeg: 90,
+            frame: { uL: { x: 0, y: -1 }, uT: { x: 1, y: 0 } },
+            rawRowCount: 1,
+            cleanRowCount: 1,
+            discardedMicroRows: [],
+            cleanRows: [
+              {
+                id: 0,
+                jointCount: 4,
+                lMin: -0.7,
+                lMax: -0.3,
+                tAtMid: 0.25,
+                slope: 0,
+                intercept: 0.25,
+                lineStart: { x: 0.25, y: 0.7 },
+                lineEnd: { x: 0.25, y: 0.3 },
+                joints: [],
+                removedDuplicateJoints: [],
+                status: 'paired_primary',
+              },
+            ],
+            pairs: [],
+            unpairedRows: [],
+            rejectedAssumedSlots: [
+              { cx: 0.25, cy: 0.2, reason: 'trail_partner', rejectReason: 'no_screw_found' },
+            ],
+            counts: {
+              rawJoints: 4,
+              rawDirect: 0,
+              finalTotal: 4,
+              aiDetectedTables: 4,
+              assumedNoAiTables: 0,
+              rejectedAssumedTables: 1,
+              directObjects: 0,
+            },
+          },
+        }),
+      );
+    });
+    expect(renderer?.toJSON()).not.toBeNull();
+    await ReactTestRenderer.act(async () => {
+      renderer?.unmount();
+    });
   });
 });

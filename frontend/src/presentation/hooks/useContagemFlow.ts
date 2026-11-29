@@ -76,6 +76,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   }, [imageUri, cameraPitch, runNonce, runOptions]);
 
   const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
+    setJustificativa('');
     setRunOptions(overrideOptions ?? getDevAnalysisOptions());
     setRunNonce(n => n + 1);
   }, []);
@@ -137,7 +138,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
           totalConfirmado: confirmado,
           porClasseConfirmada,
           criadoEm,
-          justificativa: justificativa.trim() || undefined,
+          justificativa: divergenciaPercentual > 0 ? justificativa.trim() || undefined : undefined,
           cameraPitch: pitchCaptura,
           cameraRoll,
           latitude,
