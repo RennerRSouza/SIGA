@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('siga_core', '0004_dispositivomovel_data_registro_and_more'),
+        ('siga_core', '0005_alter_regraoperacionalmobile_tolerancia_erro_ia_pct'),
     ]
 
     operations = [

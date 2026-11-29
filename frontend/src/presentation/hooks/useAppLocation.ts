@@ -30,7 +30,7 @@ export function useAppLocation() {
             // O Nominatim EXIGE um User-Agent. Sem isso, a API rejeita a conexão do celular.
             const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`, {
               headers: {
-                'User-Agent': 'YoloCounterApp/0.1.1 (suporte@app.com)'
+                'User-Agent': 'SIGA/0.5.0 (suporte@siga.com)'
               }
             });
             const data = await res.json();

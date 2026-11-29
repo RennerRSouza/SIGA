@@ -1,38 +1,38 @@
 ---
-name: Bug report
-about: Create a report to help us improve
-title: ''
-labels: ''
+name: Relatório de Bug
+about: Reportar uma falha ou comportamento inesperado no SIGA (Mobile ou Web Admin)
+title: '[BUG] '
+labels: bug
 assignees: ''
-
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+## Módulo Afetado
+Marque com um `x` onde o problema ocorreu:
+- [ ] Aplicativo Mobile — Android (`com.siga.app`)
+- [ ] Aplicativo Mobile — iOS (`com.siga.app`)
+- [ ] Painel Administrativo / API — SIGA Web Admin (Django)
+- [ ] Visão Computacional / Modelo TFLite (`yolo.tflite`)
+- [ ] Infraestrutura / Docker / CI
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+## Descrição do Problema
+Uma descrição clara e objetiva do que aconteceu.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## Passos para Reproduzir
+1. Acesse a tela/rota '...'
+2. Execute a ação '...'
+3. Observe o erro '...'
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+## Comportamento Esperado
+O que deveria ter acontecido normalmente.
 
-**Desktop (please complete the following information):**
- - OS: [e.g. iOS]
- - Browser [e.g. chrome, safari]
- - Version [e.g. 22]
+## Ambiente e Contexto
+- **Versão do SIGA:** (ex: `v0.5.0`)
+- **Dispositivo / SO / Navegador:** (ex: Galaxy A54 - Android 14 / Emulador API 35 / Chrome)
+- **Conexão no momento do erro:** [ ] Online  [ ] Offline
+- **Classe de ativo envolvida (se aplicável):** [ ] `Black-Fold-Table`  [ ] `Brown-Fold-Table`  [ ] `Gradil`  [ ] `table_joint`
 
-**Smartphone (please complete the following information):**
- - Device: [e.g. iPhone6]
- - OS: [e.g. iOS8.1]
- - Browser [e.g. stock browser, safari]
- - Version [e.g. 22]
-
-**Additional context**
-Add any other context about the problem here.
+## Evidências e Logs
+Cole abaixo capturas de tela, saída do `adb logcat`, traceback do Django ou mensagens de erro:
+```text
+Cole os logs aqui
+```
