@@ -23,7 +23,7 @@ import { RootStackParamList } from '../navigation/types';
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
-  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco } = route.params;
+  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, useSahi2x2 } = route.params;
   const [editorOpen, setEditorOpen] = React.useState(false);
   const {
     state,
@@ -40,7 +40,7 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch);
+  } = useContagemFlow(imageUri, cameraPitch, useSahi2x2);
 
   const onSalvar = async () => {
     if (!estaDentroHorarioPermitido(regra)) {
@@ -119,12 +119,12 @@ export function ResultScreen({ route, navigation }: Props) {
         
         {/* Contêiner da Imagem + Caixas + Placar */}
         <View style={styles.imageWrapper}>
-          <DetectionPreview uri={imageUri} detections={detections} cameraPitch={cameraPitch} onOpen={() => setEditorOpen(true)} />
+          <DetectionPreview uri={imageUri} detections={detections} cameraPitch={cameraPitch} frame={resultado.frame} onOpen={() => setEditorOpen(true)} />
         </View>
         <Text style={styles.muted}>
           Toque na imagem para revisar as detecções.
         </Text>
-        {editorOpen && <DetectionEditor uri={imageUri} detections={detections} aiDetections={resultado.detections} cameraPitch={cameraPitch} classes={classesEditor}
+        {editorOpen && <DetectionEditor uri={imageUri} detections={detections} aiDetections={resultado.detections} cameraPitch={cameraPitch} frame={resultado.frame} classes={classesEditor}
           onCancel={() => setEditorOpen(false)} onSave={next => {aplicarDeteccoes(next); setEditorOpen(false);}} />}
 
         {/* Bloco de Horário Operacional */}

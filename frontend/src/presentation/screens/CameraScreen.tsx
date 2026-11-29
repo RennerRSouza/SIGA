@@ -1,7 +1,8 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, View, Image } from 'react-native';
+import { Alert, StyleSheet, Switch, Text, View, Image } from 'react-native';
 import { Camera, useCameraDevice, useCameraPermission, usePhotoOutput } from 'react-native-vision-camera';
+import { useDemoAnalysisOptions } from '../../core/ai/demoAnalysisConfig';
 import { pickImage } from '../../core/gallery/pickImage';
 import { theme } from '../../core/theme';
 import { PrimaryButton } from '../components/PrimaryButton';
@@ -18,6 +19,7 @@ export function CameraScreen({ navigation }: Props) {
   
   const angleRef = useCameraAngle();
   const currentLocation = useAppLocation();
+  const [demoOptions, updateDemoOptions] = useDemoAnalysisOptions();
 
   const [busy, setBusy] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
@@ -76,7 +78,8 @@ export function CameraScreen({ navigation }: Props) {
         cameraRoll: capturedAngle.roll,
         latitude: currentLocation.latitude,
         longitude: currentLocation.longitude,
-        endereco: currentLocation.endereco
+        endereco: currentLocation.endereco,
+        useSahi2x2: demoOptions.useSahi2x2,
       });
     }
   }
@@ -86,6 +89,14 @@ export function CameraScreen({ navigation }: Props) {
     return (
       <View style={styles.previewContainer}>
         <Image source={{ uri: previewImage }} style={styles.previewImage} resizeMode="contain" />
+        <View style={styles.previewSahiBar}>
+          <Text style={styles.previewSahiText}>Análise detalhada (SAHI 2×2)</Text>
+          <Switch
+            value={demoOptions.useSahi2x2}
+            onValueChange={val => updateDemoOptions({ useSahi2x2: val })}
+            accessibilityLabel="Usar SAHI 2x2 antes de analisar"
+          />
+        </View>
         <View style={styles.bar}>
           <PrimaryButton label="Descartar" onPress={descartarFoto} variant="ghost" />
           <PrimaryButton label="Analisar Imagem" onPress={analisarFoto} />
@@ -141,5 +152,19 @@ const styles = StyleSheet.create({
     padding: 8
   },
   previewContainer: { flex: 1, backgroundColor: '#000' },
-  previewImage: { flex: 1, width: '100%' }
+  previewImage: { flex: 1, width: '100%' },
+  previewSahiBar: {
+    position: 'absolute',
+    bottom: 84,
+    left: theme.spacing.md,
+    right: theme.spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(15, 23, 42, 0.86)',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  previewSahiText: { color: '#F8FAFC', fontSize: 13, fontWeight: '600' },
 });

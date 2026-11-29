@@ -4,13 +4,21 @@ import {Gesture, GestureDetector, GestureHandlerRootView} from 'react-native-ges
 import Animated, {runOnJS, useAnimatedStyle, useSharedValue} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import type {Detection} from '../../domain/entities/Detection';
+import type {MarkerLayoutMode} from '../../core/ai/markerLayout';
+import type {OrientationFrame} from '../../core/ai/tableRowFilter';
 import {countByClass, createEditorHistory, editorReducer} from '../../core/utils/detectionEditorState';
 import type {EditorClass, EditorTool} from '../../core/utils/detectionEditorState';
 import {boxOnImage, clampTransform, containImage, focalZoom, INITIAL_TRANSFORM} from '../../core/utils/imageCoordinates';
 import type {ImageTransform, Point, Size} from '../../core/utils/imageCoordinates';
 import {classDisplayName, DetectionMarkerLayer, markerColor} from './DetectionMarkerLayer';
 
-interface PhotoProps {uri: string; detections: Detection[]; cameraPitch?: number | null}
+interface PhotoProps {
+  uri: string;
+  detections: Detection[];
+  cameraPitch?: number | null;
+  frame?: OrientationFrame;
+  layoutMode?: MarkerLayoutMode;
+}
 interface EditorProps extends PhotoProps {aiDetections: Detection[]; classes: EditorClass[]; onCancel: () => void; onSave: (detections: Detection[]) => void}
 
 function usePhotoSize(uri: string) {
@@ -25,14 +33,14 @@ function usePhotoSize(uri: string) {
   return {size, error};
 }
 
-export function DetectionPreview({uri, detections, cameraPitch, onOpen}: PhotoProps & {onOpen: () => void}) {
+export function DetectionPreview({uri, detections, cameraPitch, frame, layoutMode = 'zigzag', onOpen}: PhotoProps & {onOpen: () => void}) {
   const {size} = usePhotoSize(uri);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
   const rect = size ? containImage(viewport, size) : null;
   return <Pressable accessibilityRole="button" accessibilityLabel="Abrir editor de detecções" onPress={onOpen} style={styles.preview} onLayout={e => setViewport(e.nativeEvent.layout)}>
     <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" />
     {rect && <View pointerEvents="none" style={[styles.imageLayer, {left: rect.x, top: rect.y, width: rect.width, height: rect.height}]}>
-      <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch}/>
+      <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode}/>
     </View>}
   </Pressable>;
 }
@@ -43,7 +51,7 @@ function ToolButton({glyph, label, active = false, disabled = false, onPress}: {
   </Pressable>;
 }
 
-export function DetectionEditor({uri, detections, aiDetections, cameraPitch, classes, onCancel, onSave}: EditorProps) {
+export function DetectionEditor({uri, detections, aiDetections, cameraPitch, frame, layoutMode = 'zigzag', classes, onCancel, onSave}: EditorProps) {
   const [history, dispatch] = useReducer(editorReducer, detections, createEditorHistory);
   const [tool, setTool] = useState<EditorTool>('navigate');
   const [selected, setSelected] = useState<EditorClass | null>(null);
@@ -80,7 +88,7 @@ export function DetectionEditor({uri, detections, aiDetections, cameraPitch, cla
   };
 
   const applyTap = (x: number, y: number, currentTransform: ImageTransform) => {
-    if (rect) dispatch({type: 'tap', tool, point: {x, y}, rect, transform: currentTransform, selectedClass: selected, cameraPitch});
+    if (rect) dispatch({type: 'tap', tool, point: {x, y}, rect, transform: currentTransform, selectedClass: selected, cameraPitch, frame, layoutMode});
   };
 
   const pinch = Gesture.Pinch().onStart(e => {
@@ -125,7 +133,7 @@ export function DetectionEditor({uri, detections, aiDetections, cameraPitch, cla
               {hideDetected && masks.map(({index, box}) => (
                 <View key={index} style={[styles.detectionMask, {left: box.x, top: box.y, width: box.width, height: box.height}]} />
               ))}
-              <DetectionMarkerLayer detections={history.present} width={rect.width} height={rect.height} cameraPitch={cameraPitch}/>
+              <DetectionMarkerLayer detections={history.present} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode}/>
             </Animated.View> : <View style={styles.loading}>{error ? <Text style={styles.white}>Não foi possível abrir a imagem.</Text> : <ActivityIndicator color="#fff"/>}</View>}
           </View>
         </GestureDetector>

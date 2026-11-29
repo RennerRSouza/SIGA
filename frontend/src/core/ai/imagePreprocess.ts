@@ -3,7 +3,47 @@ import { toByteArray } from 'base64-js';
 import jpeg from 'jpeg-js';
 import RNFS from 'react-native-fs';
 
-export async function preprocessImage(uri: string, size: number, isNHWC: boolean): Promise<Float32Array> {
+export interface DecodedRgbaImage {
+  data: Uint8Array;
+  width: number;
+  height: number;
+}
+
+export async function decodeImageRgbaForSahi(
+  uri: string,
+  maxDimension = 1280,
+): Promise<DecodedRgbaImage> {
+  const resized = await ImageResizer.createResizedImage(
+    uri,
+    maxDimension,
+    maxDimension,
+    'JPEG',
+    100,
+    0,
+    undefined,
+    false,
+    { mode: 'contain', onlyScaleDown: true },
+  );
+
+  try {
+    const b64 = await RNFS.readFile(resized.path, 'base64');
+    const decoded = jpeg.decode(toByteArray(b64), { useTArray: true, formatAsRGBA: true });
+    return {
+      data: decoded.data,
+      width: decoded.width,
+      height: decoded.height,
+    };
+  } finally {
+    RNFS.unlink(resized.path).catch(() => undefined);
+  }
+}
+
+export async function preprocessImage(
+  uri: string,
+  size: number,
+  isNHWC: boolean,
+  padValue = 0,
+): Promise<Float32Array> {
   const resized = await ImageResizer.createResizedImage(
     uri, size, size, 'JPEG', 100, 0, undefined, false, 
     { mode: 'contain', onlyScaleDown: false }
@@ -15,8 +55,10 @@ export async function preprocessImage(uri: string, size: number, isNHWC: boolean
     // Pegamos a largura e altura REAIS da imagem após o 'contain'
     const { data, width, height } = jpeg.decode(toByteArray(b64), { useTArray: true, formatAsRGBA: true });
     
-    // O Float32Array nasce automaticamente preenchido com 0.0 (Pixels Pretos)
     const floatArray = new Float32Array(size * size * 3);
+    if (padValue !== 0) {
+      floatArray.fill(padValue);
+    }
     
     // Calculamos a margem para centralizar a imagem menor dentro do quadrado 640x640
     const offsetX = Math.floor((size - width) / 2);

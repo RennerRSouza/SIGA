@@ -2,8 +2,10 @@ import { loadTensorflowModel, TensorflowModel } from 'react-native-fast-tflite';
 import { Image, Platform } from 'react-native';
 import RNFS from 'react-native-fs';
 import { Detection } from '../../domain/entities/Detection';
-import { ObjectDetector } from '../../domain/repositories/ObjectDetector';
-import { preprocessImage } from './imagePreprocess';
+import { DetectOptions, ObjectDetector } from '../../domain/repositories/ObjectDetector';
+import { getDemoAnalysisOptions } from './demoAnalysisConfig';
+import { decodeImageRgbaForSahi, preprocessImage } from './imagePreprocess';
+import { getProductionReadinessErrors } from './inventoryContractValidator';
 import {
   CLASS_NAMES,
   CLASS_SCORE_THRESHOLDS,
@@ -12,8 +14,17 @@ import {
   NORMALIZED_COORDS,
   SCORE_THRESHOLD,
 } from './modelConfig';
+import {
+  buildLetterboxTensorFromRgba,
+  computeSahiTiles,
+  remapTileDetectionsToFullImage,
+  stitchSahiDetections,
+} from './sahiInference';
 import { decodeYolo } from './yoloPostprocess';
-import { getProductionReadinessErrors } from './inventoryContractValidator';
+
+function getDefaultModelAsset(): number {
+  return require('../../../assets/models/yolo.tflite');
+}
 
 export class YoloDetector implements ObjectDetector {
   private model: TensorflowModel | null = null;
@@ -24,9 +35,9 @@ export class YoloDetector implements ObjectDetector {
 
     this.loading ??= (async () => {
       let finalSource = '';
+      const modelAsset = getDefaultModelAsset();
 
       if (__DEV__) {
-        const modelAsset = require('../../../assets/models/yolo.tflite');
         const assetInfo = Image.resolveAssetSource(modelAsset);
         if (!assetInfo?.uri) throw new Error('Modelo não resolvido no Debug.');
         finalSource = assetInfo.uri;
@@ -38,9 +49,6 @@ export class YoloDetector implements ObjectDetector {
         await RNFS.copyFileAssets('yolo.tflite', destPath);
         finalSource = `file://${destPath}`;
       } else {
-        // iOS release: passa o require diretamente para a react-native-fast-tflite
-        // resolver o recurso empacotado no bundle nativo do iOS.
-        const modelAsset = require('../../../assets/models/yolo.tflite');
         const m = await loadTensorflowModel(modelAsset, []);
         this.model = m;
         return m;
@@ -56,8 +64,32 @@ export class YoloDetector implements ObjectDetector {
     return this.loading;
   }
 
+  private runTensorInference(
+    model: TensorflowModel,
+    inputFloats: Float32Array,
+    inputSize: number,
+    outputShape: number[],
+  ): Detection[] {
+    const clonedBuffer = inputFloats.buffer.slice(0) as ArrayBuffer;
+    const result = model.runSync([clonedBuffer]);
+    const outputBuffer = result[0] as ArrayBuffer;
+    const outputFloats = new Float32Array(outputBuffer);
 
-  async detect(imageUri: string): Promise<Detection[]> {
+    return decodeYolo(
+      outputFloats,
+      {
+        classNames: CLASS_NAMES,
+        classScoreThresholds: CLASS_SCORE_THRESHOLDS,
+        scoreThreshold: SCORE_THRESHOLD,
+        iouThreshold: IOU_THRESHOLD,
+        inputSize,
+        normalizedCoords: NORMALIZED_COORDS,
+      },
+      outputShape,
+    );
+  }
+
+  async detect(imageUri: string, options?: DetectOptions): Promise<Detection[]> {
     if (!__DEV__) {
       const readinessErrors = getProductionReadinessErrors(INVENTORY_CONTRACT);
       if (readinessErrors.length > 0) {
@@ -65,6 +97,7 @@ export class YoloDetector implements ObjectDetector {
       }
     }
 
+    const useSahi2x2 = options?.useSahi2x2 ?? getDemoAnalysisOptions().useSahi2x2;
     const model = await this.load();
     const inputTensor = model.inputs[0];
     const outputShape = model.outputs[0].shape;
@@ -72,22 +105,70 @@ export class YoloDetector implements ObjectDetector {
     const isNHWC = inputShape[inputShape.length - 1] === 3;
     const inputSize = inputShape[isNHWC ? 1 : inputShape.length - 1];
 
-    const inputFloats = await preprocessImage(imageUri, inputSize, isNHWC);
+    if (!useSahi2x2) {
+      const inputFloats = await preprocessImage(imageUri, inputSize, isNHWC);
+      return this.runTensorInference(model, inputFloats, inputSize, outputShape);
+    }
 
-    const clonedBuffer = inputFloats.buffer.slice(0) as ArrayBuffer;
-    const result = model.runSync([clonedBuffer]);
-    const outputBuffer = result[0] as ArrayBuffer;
-    const outputFloats = new Float32Array(outputBuffer);
+    const decoded = await decodeImageRgbaForSahi(imageUri, 1280);
+    const tiles = computeSahiTiles(decoded.width, decoded.height, {
+      gridRows: 2,
+      gridCols: 2,
+      overlapRatio: 0.2,
+      includeFullImage: true,
+    });
+    const collected: Detection[] = [];
 
-    const deteccoes = decodeYolo(outputFloats, {
-      classNames: CLASS_NAMES,
-      classScoreThresholds: CLASS_SCORE_THRESHOLDS,
-      scoreThreshold: SCORE_THRESHOLD,
-      iouThreshold: IOU_THRESHOLD,
+    const fullTile = {
+      index: -1,
+      row: -1,
+      col: -1,
+      x: 0,
+      y: 0,
+      width: decoded.width,
+      height: decoded.height,
+    };
+    const fullPrepared = buildLetterboxTensorFromRgba(
+      decoded.data,
+      decoded.width,
+      decoded.height,
+      fullTile,
       inputSize,
-      normalizedCoords: NORMALIZED_COORDS,
-    }, outputShape);
+      isNHWC,
+    );
+    collected.push(
+      ...remapTileDetectionsToFullImage(
+        this.runTensorInference(model, fullPrepared.tensor, inputSize, outputShape),
+        fullTile,
+        fullPrepared.meta,
+        decoded.width,
+        decoded.height,
+        inputSize,
+      ),
+    );
 
-    return deteccoes;
+    for (const tile of tiles) {
+      const { tensor, meta } = buildLetterboxTensorFromRgba(
+        decoded.data,
+        decoded.width,
+        decoded.height,
+        tile,
+        inputSize,
+        isNHWC,
+      );
+      const tileDets = this.runTensorInference(model, tensor, inputSize, outputShape);
+      collected.push(
+        ...remapTileDetectionsToFullImage(
+          tileDets,
+          tile,
+          meta,
+          decoded.width,
+          decoded.height,
+          inputSize,
+        ),
+      );
+    }
+
+    return stitchSahiDetections(collected, IOU_THRESHOLD);
   }
 }

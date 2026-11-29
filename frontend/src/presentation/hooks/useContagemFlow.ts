@@ -15,7 +15,11 @@ type State =
   | {status: 'done'; resultado: ResultadoContagem}
   | {status: 'error'; message: string};
 
-export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
+export function useContagemFlow(
+  imageUri: string,
+  cameraPitch?: number | null,
+  useSahi2x2?: boolean,
+) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
@@ -51,7 +55,11 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     setState({status: 'processing'});
     setDetections([]);
     container.contarObjetos
-      .execute(imageUri, cameraPitch)
+      .execute(
+        imageUri,
+        cameraPitch,
+        useSahi2x2 === undefined ? undefined : {useSahi2x2},
+      )
       .then(resultado => {
         if (cancelled) {
           return;
@@ -63,7 +71,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     return () => {
       cancelled = true;
     };
-  }, [imageUri, cameraPitch]);
+  }, [imageUri, cameraPitch, useSahi2x2]);
 
   const aplicarDeteccoes = useCallback((next: Detection[]) => setDetections([...next]), []);
   const porClasseConfirmada = countByClass(detections);

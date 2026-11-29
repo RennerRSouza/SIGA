@@ -1,5 +1,7 @@
 import type {Detection} from '../../domain/entities/Detection';
+import {computeMarkerLayout, MarkerLayoutMode} from '../ai/markerLayout';
 import {calcularTamanhoMarcadorProgressivo} from '../ai/markerScale';
+import type {OrientationFrame} from '../ai/tableRowFilter';
 import {imageToViewport, viewportToImage} from './imageCoordinates';
 import type {ImageRect, ImageTransform, Point} from './imageCoordinates';
 
@@ -7,7 +9,7 @@ export type EditorTool = 'navigate' | 'remove' | 'add';
 export interface EditorClass {classId: number; label: string}
 export interface EditorHistory {past: readonly Detection[][]; present: Detection[]; future: readonly Detection[][]}
 export type EditorAction = {type: 'replace'; detections: Detection[]} | {type: 'undo'} | {type: 'redo'} |
-  {type: 'tap'; tool: EditorTool; point: Point; rect: ImageRect; transform: ImageTransform; selectedClass: EditorClass | null; cameraPitch?: number | null};
+  {type: 'tap'; tool: EditorTool; point: Point; rect: ImageRect; transform: ImageTransform; selectedClass: EditorClass | null; cameraPitch?: number | null; frame?: OrientationFrame; layoutMode?: MarkerLayoutMode};
 export type ClassCounts = Record<string, number>;
 
 export function createEditorHistory(detections: readonly Detection[]): EditorHistory {
@@ -17,7 +19,20 @@ export function createEditorHistory(detections: readonly Detection[]): EditorHis
 export function editorReducer(state: EditorHistory, action: EditorAction): EditorHistory {
   switch (action.type) {
     case 'tap':
-      return editorReducer(state, {type: 'replace', detections: editAtPoint(state.present, action.tool, action.point, action.rect, action.transform, action.selectedClass, action.cameraPitch)});
+      return editorReducer(state, {
+        type: 'replace',
+        detections: editAtPoint(
+          state.present,
+          action.tool,
+          action.point,
+          action.rect,
+          action.transform,
+          action.selectedClass,
+          action.cameraPitch,
+          action.frame,
+          action.layoutMode,
+        ),
+      });
     case 'replace':
       if (action.detections.length === state.present.length && action.detections.every((d, i) => d === state.present[i])) return state;
       return {past: [...state.past, state.present], present: [...action.detections], future: []};
@@ -63,7 +78,17 @@ export function makeManualDetection(point: Point, cls: EditorClass): Detection {
 }
 
 /** Only a deliberate tap in an explicit editing mode can mutate the detection list. */
-export function editAtPoint(detections: Detection[], tool: EditorTool, point: Point, rect: ImageRect, transform: ImageTransform, selectedClass: EditorClass | null, cameraPitch?: number | null): Detection[] {
+export function editAtPoint(
+  detections: Detection[],
+  tool: EditorTool,
+  point: Point,
+  rect: ImageRect,
+  transform: ImageTransform,
+  selectedClass: EditorClass | null,
+  cameraPitch?: number | null,
+  frame?: OrientationFrame,
+  layoutMode: MarkerLayoutMode = 'zigzag',
+): Detection[] {
   if (tool === 'navigate') return detections;
   const normalized = viewportToImage(point, rect, transform);
   if (!normalized) return detections;
@@ -71,23 +96,38 @@ export function editAtPoint(detections: Detection[], tool: EditorTool, point: Po
     if (!selectedClass || !selectedClass.label || !Number.isInteger(selectedClass.classId) || selectedClass.classId < 0) return detections;
     return [...detections, makeManualDetection(normalized, selectedClass)];
   }
-  // Overlapping badges are painted in index order. Remove the visible badge first.
+  const layout =
+    rect.width > 0 && rect.height > 0 && detections.length > 0
+      ? computeMarkerLayout(detections, {
+          canvasWidth: rect.width,
+          canvasHeight: rect.height,
+          cameraPitch,
+          frame,
+          mode: layoutMode,
+        })
+      : [];
+  // Pílulas sobrepostas são pintadas em ordem crescente; testa primeiro nas coordenadas visuais reais.
   for (let i = detections.length - 1; i >= 0; i--) {
-    const {box} = detections[i];
-    const centerY = box.y + box.height / 2;
-    const center = imageToViewport({x: box.x + box.width / 2, y: centerY}, rect, transform);
-    const badge = markerBadge(centerY, i + 1, cameraPitch);
+    const item = layout[i];
+    const normX = item ? item.badgeX : detections[i].box.x + detections[i].box.width / 2;
+    const normY = item ? item.badgeY : detections[i].box.y + detections[i].box.height / 2;
+    const center = imageToViewport({x: normX, y: normY}, rect, transform);
+    const badgeW = item ? item.pillWidthPx : markerBadge(normY, i + 1, cameraPitch).width;
+    const badgeH = item ? item.pillHeightPx : markerBadge(normY, i + 1, cameraPitch).height;
     const dx = Math.abs(point.x - center.x) / transform.scale;
     const dy = Math.abs(point.y - center.y) / transform.scale;
-    const radius = badge.height / 2;
-    if (Math.hypot(Math.max(0, dx - (badge.width / 2 - radius)), dy) <= radius) {
+    const radius = badgeH / 2;
+    if (Math.hypot(Math.max(0, dx - (badgeW / 2 - radius)), dy) <= radius) {
       return detections.filter((_, index) => index !== i);
     }
   }
   let closest = -1;
   let distance = Infinity;
   detections.forEach((d, i) => {
-    const center = imageToViewport({x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2}, rect, transform);
+    const item = layout[i];
+    const normX = item ? item.badgeX : d.box.x + d.box.width / 2;
+    const normY = item ? item.badgeY : d.box.y + d.box.height / 2;
+    const center = imageToViewport({x: normX, y: normY}, rect, transform);
     const dist = Math.hypot(center.x - point.x, center.y - point.y);
     if (dist <= 22 && dist < distance) {closest = i; distance = dist;}
   });

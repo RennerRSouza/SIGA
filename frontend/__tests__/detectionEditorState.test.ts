@@ -1,5 +1,6 @@
 import {boxOnImage, containImage, clampTransform, focalZoom, imageToViewport, viewportToImage, INITIAL_TRANSFORM} from '../src/core/utils/imageCoordinates';
 import {countByClass, createEditorHistory, divergenceByClass, editAtPoint, editorReducer, maxDivergence, totalOf} from '../src/core/utils/detectionEditorState';
+import {computeMarkerLayout} from '../src/core/ai/markerLayout';
 import type {Detection} from '../src/domain/entities/Detection';
 
 const viewport = {width: 400, height: 600};
@@ -90,5 +91,27 @@ describe('editor de deteccoes', () => {
     expect(divergenceByClass({}, {Gradil: 2})).toEqual({Gradil: 100});
     expect(divergenceByClass({Gradil: 1}, {})).toEqual({Gradil: 100});
     expect(maxDivergence({Gradil: 25}, {Gradil: 18})).toBe(28);
+  });
+
+  it('remove exatamente o marcador deslocado pelo zigzag ao tocar em sua pílula visual', () => {
+    const portraitRect = {x: 0, y: 0, width: 600, height: 800};
+    const denseStack: Detection[] = Array.from({length: 10}, (_, i) => ({
+      box: {x: 0.48, y: 0.42 - i * 0.008 - 0.01, width: 0.04, height: 0.02},
+      score: 0.9,
+      classId: 3,
+      label: 'table_joint',
+      guideFrom: [{x: 0.56, y: 0.42 - i * 0.008}],
+    }));
+    const layout = computeMarkerLayout(denseStack, {
+      canvasWidth: portraitRect.width,
+      canvasHeight: portraitRect.height,
+      cameraPitch: 75,
+      mode: 'zigzag',
+    });
+    const targetItem = layout.find(it => it.lane !== 0)!;
+    const tapPt = imageToViewport({x: targetItem.badgeX, y: targetItem.badgeY}, portraitRect, INITIAL_TRANSFORM);
+    const updated = editAtPoint(denseStack, 'remove', tapPt, portraitRect, INITIAL_TRANSFORM, null, 75, undefined, 'zigzag');
+    expect(updated).toHaveLength(9);
+    expect(updated).not.toContain(denseStack[targetItem.index]);
   });
 });

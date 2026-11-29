@@ -18,12 +18,14 @@ export function encontrarMarcadorNoToque(
   largura: number,
   altura: number,
   raioPx: number,
+  badgePositions?: Array<{x: number; y: number}>,
 ): number {
   let melhor = -1;
   let melhorDist = Infinity;
   detections.forEach((d, i) => {
-    const cx = (d.box.x + d.box.width / 2) * largura;
-    const cy = (d.box.y + d.box.height / 2) * altura;
+    const pos = badgePositions?.[i];
+    const cx = (pos ? pos.x : d.box.x + d.box.width / 2) * largura;
+    const cy = (pos ? pos.y : d.box.y + d.box.height / 2) * altura;
     const dist = Math.hypot(cx - toqueX, cy - toqueY);
     if (dist <= raioPx && dist < melhorDist) {
       melhor = i;

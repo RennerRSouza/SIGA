@@ -8,12 +8,14 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {useCameraPermission} from 'react-native-vision-camera';
 import Geolocation from '@react-native-community/geolocation';
+import {useDemoAnalysisOptions} from '../../core/ai/demoAnalysisConfig';
 import {container} from '../../core/di/container';
 import {pickImage} from '../../core/gallery/pickImage';
 import {
@@ -36,6 +38,7 @@ export function HomeScreen({navigation}: Props) {
   const [conectado, setConectado] = useState<boolean | null>(null);
   const [statusDispositivo, setStatusDispositivo] = useState<string | undefined>();
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
+  const [demoOptions, updateDemoOptions] = useDemoAnalysisOptions();
 
   const atualizarRegra = useCallback(async () => {
     try {
@@ -89,7 +92,10 @@ export function HomeScreen({navigation}: Props) {
     try {
       const uri = await pickImage();
       if (uri) {
-        navigation.navigate('Resultado', {imageUri: uri});
+        navigation.navigate('Resultado', {
+          imageUri: uri,
+          useSahi2x2: demoOptions.useSahi2x2,
+        });
       }
     } catch (error) {
       console.error('Erro ao abrir galeria:', error);
@@ -148,6 +154,20 @@ export function HomeScreen({navigation}: Props) {
             <Text style={styles.actionTitle}>Galeria</Text>
             <Text style={styles.actionDesc}>Analisar foto salva</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.sahiCard}>
+          <View style={styles.sahiTextCol}>
+            <Text style={styles.sahiTitle}>Análise detalhada (SAHI 2×2)</Text>
+            <Text style={styles.sahiSub}>
+              Maior precisão em pilhas distantes • Desative para análise rápida
+            </Text>
+          </View>
+          <Switch
+            value={demoOptions.useSahi2x2}
+            onValueChange={val => updateDemoOptions({useSahi2x2: val})}
+            accessibilityLabel="Análise detalhada SAHI 2x2"
+          />
         </View>
 
         <View
@@ -315,7 +335,23 @@ const styles = StyleSheet.create({
   },
   sectionTitleNoMargin: {fontSize: 18, fontWeight: '600', color: '#1A1A1A'},
   emptyText: {color: '#999', fontSize: 14, fontStyle: 'italic', textAlign: 'center', marginTop: 16},
-  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32},
+  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14},
+  sahiCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 12,
+  },
+  sahiTextCol: {flex: 1},
+  sahiTitle: {fontSize: 13, fontWeight: '700', color: '#0F172A'},
+  sahiSub: {fontSize: 11, color: '#64748B', marginTop: 2},
   actionCard: {
     flex: 1,
     backgroundColor: '#FFFFFF',
