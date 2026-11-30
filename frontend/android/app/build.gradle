@@ -82,8 +82,8 @@ android {
         applicationId "com.siga.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 3
-        versionName "0.5.0"
+        versionCode 5
+        versionName "0.6.2"
         manifestPlaceholders = [usesCleartextTraffic: "true"]
     }
     signingConfigs {
