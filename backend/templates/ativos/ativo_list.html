@@ -55,6 +55,11 @@
             <h5 class="fw-bold mb-0 text-dark">{{ ativo.nome_classe }}</h5>
             <span class="badge bg-primary">{{ ativo.categoria|default:"Geral" }}</span>
           </div>
+          <p class="small mb-2">
+            Total: {{ ativo.estoque_total|default_if_none:"Não informado" }} ·
+            Disponível hoje: {{ ativo.disponivel|default_if_none:"A consultar" }}
+            {% if ativo.proxima_liberacao %}<br>Próxima liberação prevista: {{ ativo.proxima_liberacao|date:"d/m/Y" }}{% endif %}
+          </p>
           {% if ativo.descricao %}
             <p class="text-secondary small mb-3">
               {{ ativo.descricao|truncatewords:15 }}

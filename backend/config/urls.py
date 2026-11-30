@@ -16,6 +16,8 @@ from siga_core.views import (
     SincronizacaoAPIView,
     CatalogoAtivosAPIView,
     RegraOperacionalMobileAPIView,
+    TarefasMobileAPIView,
+    AceitarTarefaMobileAPIView,
 
     # Auth & Dashboard
     SigaLoginView,
@@ -107,6 +109,8 @@ if settings.MOBILE_API_ENABLED:
         path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
         path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
         path('api/regras/', RegraOperacionalMobileAPIView.as_view(), name='api_regras'),
+        path('api/tarefas/', TarefasMobileAPIView.as_view(), name='api_tarefas'),
+        path('api/tarefas/<uuid:pk>/aceitar/', AceitarTarefaMobileAPIView.as_view(), name='api_tarefa_aceitar'),
     ]
 
 if settings.WHATSAPP_WEBHOOK_ENABLED:

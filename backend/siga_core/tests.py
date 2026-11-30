@@ -304,7 +304,7 @@ class SigaCoreViewTests(TestCase):
 
         # Verifica registro automático no HistoricoEvento (Audit Trail)
         self.assertTrue(HistoricoEvento.objects.filter(acao="SOLICITACAO_CRIADA").exists())
-        self.assertTrue(HistoricoEvento.objects.filter(acao="WHATSAPP_CONFIRMACAO_ENVIADA").exists())
+        self.assertFalse(HistoricoEvento.objects.filter(acao="WHATSAPP_CONFIRMACAO_ENVIADA").exists())
 
         # 3. Triagem Logística pelo Gestor
         resp_triagem = self.client.post(

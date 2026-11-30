@@ -27,13 +27,15 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Margem para Auditoria (%)</label>
             {{ form_func.tolerancia_erro_ia_pct }}
-            <div class="form-text">Padrão: 10.0%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
+            {{ form_func.tolerancia_erro_ia_pct.errors }}
+            <div class="form-text">Padrão: 10%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
           </div>
 
           <div class="mb-3">
             <label class="form-label fw-semibold">Limite Máximo de Edição Manual (%)</label>
             {{ form_func.limite_edicao_manual_pct }}
-            <div class="form-text">Padrão sugerido: 20.0%. Variações maiores são bloqueadas no mobile.</div>
+            {{ form_func.limite_edicao_manual_pct.errors }}
+            <div class="form-text">Padrão sugerido: 20%. Variações maiores são bloqueadas no mobile.</div>
           </div>
 
           <div class="form-check form-switch mb-3">
@@ -43,14 +45,20 @@
             </label>
           </div>
 
+          <div class="form-check form-switch mb-3">
+            {{ form_func.limite_horario_ativo }}
+            <label class="form-check-label" for="{{ form_func.limite_horario_ativo.id_for_label }}">Aplicar limite de horário</label>
+          </div>
           <div class="row g-2">
             <div class="col-6">
               <label class="form-label small text-muted">Horário Inicial</label>
               {{ form_func.horario_inicio }}
+            {{ form_func.horario_inicio.errors }}
             </div>
             <div class="col-6">
               <label class="form-label small text-muted">Horário Limite</label>
               {{ form_func.horario_fim }}
+            {{ form_func.horario_fim.errors }}
             </div>
           </div>
         </div>
@@ -70,13 +78,15 @@
           <div class="mb-3">
             <label class="form-label fw-semibold">Margem para Auditoria (%)</label>
             {{ form_terc.tolerancia_erro_ia_pct }}
-            <div class="form-text">Padrão: 10.0%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
+            {{ form_terc.tolerancia_erro_ia_pct.errors }}
+            <div class="form-text">Padrão: 10%. Ajustes manuais na contagem acima deste percentual disparam auditoria.</div>
           </div>
 
           <div class="mb-3">
             <label class="form-label fw-semibold">Limite Máximo de Edição Manual (%)</label>
             {{ form_terc.limite_edicao_manual_pct }}
-            <div class="form-text">Padrão sugerido: 5.0%. Terceirizados possuem margem restrita de ajuste.</div>
+            {{ form_terc.limite_edicao_manual_pct.errors }}
+            <div class="form-text">Padrão sugerido: 10%. Terceirizados possuem margem restrita de ajuste.</div>
           </div>
 
           <div class="form-check form-switch mb-3">
@@ -86,14 +96,20 @@
             </label>
           </div>
 
+          <div class="form-check form-switch mb-3">
+            {{ form_terc.limite_horario_ativo }}
+            <label class="form-check-label" for="{{ form_terc.limite_horario_ativo.id_for_label }}">Aplicar limite de horário</label>
+          </div>
           <div class="row g-2">
             <div class="col-6">
               <label class="form-label small text-muted">Horário Inicial</label>
               {{ form_terc.horario_inicio }}
+            {{ form_terc.horario_inicio.errors }}
             </div>
             <div class="col-6">
               <label class="form-label small text-muted">Horário Limite</label>
               {{ form_terc.horario_fim }}
+            {{ form_terc.horario_fim.errors }}
             </div>
           </div>
         </div>

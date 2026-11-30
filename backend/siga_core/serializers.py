@@ -78,7 +78,9 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         ).first()
 
         tolerancia_ia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
-        limite_edicao = regra.limite_edicao_manual_pct if regra else Decimal('20.0')
+        limite_edicao = regra.limite_edicao_manual_pct if regra else (
+            Decimal('10') if tipo_alvo == TipoOperador.TERCEIRIZADO else Decimal('20')
+        )
         exige_justificativa = regra.exige_justificativa if regra else True
 
         # Valida item a item do lote

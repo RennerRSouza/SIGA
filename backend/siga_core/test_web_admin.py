@@ -1,18 +1,27 @@
 from base64 import b64encode
 from io import BytesIO
+import json
 from tempfile import TemporaryDirectory
+from datetime import time, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
 from django.core.management import call_command
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 from PIL import Image
 
-from .models import ClasseAtivo, Empresa, Inventario, ItemInventario, LogAuditoria, Usuario
+from .models import (
+    ClasseAtivo, Empresa, HistoricoEvento, Inventario, ItemInventario, ItemSolicitacaoInteresse,
+    LogAuditoria, NotificacaoInterna, RegraOperacionalMobile, SolicitacaoInteresse, Usuario,
+)
+from .forms import RegraOperacionalForm
+from .notification_email import send_customer_update, send_notification_email
+from .stock import calculate_stock
+from .views import mobile_policy
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
@@ -200,3 +209,122 @@ class WebAdminFlowTests(TestCase):
         self.assertContains(self.client.get(reverse('usuario_list')), 'novo.operador')
         self.assertEqual(self.client.post(url, data).status_code, 200)
         self.assertEqual(Usuario.objects.filter(username='novo.operador').count(), 1)
+
+    def test_rules_can_pause_the_window_without_erasing_it(self):
+        form = RegraOperacionalForm(data={
+            'tolerancia_erro_ia_pct': '10', 'limite_edicao_manual_pct': '10',
+            'horario_inicio': '08:30', 'horario_fim': '18:00',
+        }, instance=RegraOperacionalMobile(empresa=self.manager.empresa, tipo_operador_alvo='FUNCIONARIO'))
+        self.assertTrue(form.is_valid(), form.errors)
+        rule = form.save()
+        self.assertEqual(rule.horario_inicio, time(8, 30))
+        self.assertIsNone(mobile_policy(self.manager)['horario_inicio'])
+        rule.limite_horario_ativo = True
+        rule.save()
+        self.assertEqual(mobile_policy(self.manager)['horario_inicio'], '08:30')
+        invalid = RegraOperacionalForm(data={'tolerancia_erro_ia_pct': '10.5', 'limite_edicao_manual_pct': '10'})
+        self.assertIn('tolerancia_erro_ia_pct', invalid.errors)
+
+    def test_approved_order_task_and_stock_return(self):
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        asset.estoque_total = 20
+        asset.save(update_fields=['estoque_total'])
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Cliente teste', data_inicio_evento=today,
+            data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=8)
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 12)
+        self.client.force_login(self.manager)
+        task = {
+            'destinatario': self.operator.pk, 'solicitacao': order.pk,
+            'tipo': 'TAREFA_OPERACIONAL', 'titulo': 'Entrega', 'mensagem': 'Separar os itens.',
+        }
+        with patch('siga_core.views.send_notification_email', return_value='') as send:
+            self.assertRedirects(self.client.post(reverse('central_notificacoes'), task), reverse('central_notificacoes'))
+            send.assert_called_once()
+        notice = NotificacaoInterna.objects.get(titulo='Entrega')
+        self.assertEqual(notice.solicitacao, order)
+        self.client.force_login(self.operator)
+        self.assertContains(self.client.get(reverse('central_notificacoes')), 'Cliente teste')
+
+        self.client.force_login(self.manager)
+        data = {'acao': 'APROVAR', 'parecer': 'Conferido', 'solicitacao': order.pk}
+        self.client.post(self.audit_url, {**data, 'etapa_locacao': 'DEVOLUCAO'})
+        self.inventory.refresh_from_db()
+        self.assertIsNone(self.inventory.solicitacao_id)
+        self.client.post(self.audit_url, {**data, 'etapa_locacao': 'ENTREGA'})
+        self.inventory.refresh_from_db()
+        self.assertEqual(self.inventory.etapa_locacao, 'ENTREGA')
+        now = timezone.now()
+        returned = Inventario.objects.create(
+            empresa=company, usuario=self.manager, data_hora_inicio=now, data_hora_fim=now,
+        )
+        ItemInventario.objects.create(
+            inventario=returned, classe_ativo=asset, qtd_detectada_ia=8, qtd_confirmada_humano=8,
+        )
+        self.client.post(reverse('inventario_auditar', args=[returned.pk]), {**data, 'etapa_locacao': 'DEVOLUCAO'})
+        returned.refresh_from_db()
+        self.assertEqual(returned.solicitacao, order)
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 20)
+
+    @override_settings(RESEND_API_KEY='test-key', SIGA_EMAIL_FROM='siga@example.com')
+    def test_email_audit_records_provider_acceptance(self):
+        self.operator.email = 'operator@example.com'
+        notification = NotificacaoInterna.objects.create(
+            empresa=self.manager.empresa, destinatario=self.operator,
+            titulo='Campo', mensagem='Conferir entrega.',
+        )
+        notification.destinatario = self.operator
+        request = RequestFactory().get('/notificacoes/', secure=True)
+        request.user = self.manager
+        with patch('siga_core.notification_email.urlopen') as send:
+            send.return_value.__enter__.return_value = BytesIO(b'{"id": "test-email"}')
+            self.assertEqual(send_notification_email(notification, request), '')
+        payload = json.loads(send.call_args.args[0].data)
+        self.assertEqual(payload['to'], ['operator@example.com'])
+        self.assertIn('Conferir entrega.', payload['text'])
+        event = HistoricoEvento.objects.get(acao='EMAIL_ACEITO_PELO_PROVEDOR')
+        self.assertEqual(event.payload['id_provedor'], 'test-email')
+
+    def test_open_task_is_claimed_once_and_notifies_creator(self):
+        task = NotificacaoInterna.objects.create(
+            empresa=self.manager.empresa, criada_por=self.manager, tipo='TAREFA_OPERACIONAL',
+            titulo='Retirada', mensagem='Recolher os itens.',
+        )
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        url = reverse('api_tarefa_aceitar', args=[task.pk])
+        self.assertEqual(api.get(reverse('api_tarefas')).data[0]['id'], task.pk)
+        with patch('siga_core.views.send_notification_email') as send:
+            self.assertEqual(api.post(url).status_code, 200)
+            self.assertEqual(api.post(url).status_code, 200)
+            send.assert_called_once()
+        self.assertEqual(NotificacaoInterna.objects.get(titulo='Tarefa aceita').destinatario, self.manager)
+        api.force_authenticate(self.manager)
+        self.assertFalse(api.get(reverse('api_tarefas')).data)
+        self.assertEqual(api.post(url).status_code, 409)
+        api.force_authenticate(self.other_manager)
+        self.assertEqual(api.post(url).status_code, 404)
+
+    @override_settings(RESEND_API_KEY='test-key', SIGA_EMAIL_FROM='siga@example.com')
+    def test_customer_update_respects_channel_consent(self):
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=self.manager.empresa, email_solicitante='cliente@example.com',
+            data_inicio_evento=today, data_fim_evento=today,
+            status_logistica=SolicitacaoInteresse.StatusLogistica.ENTREGA_CAMINHO,
+        )
+        with patch('siga_core.notification_email.urlopen') as send:
+            send_customer_update(order, self.manager)
+            send.assert_not_called()
+            order.aceita_atualizacoes_email = True
+            send_customer_update(order, self.manager)
+            send.assert_called_once()
+        payload = json.loads(send.call_args.args[0].data)
+        self.assertEqual(payload['to'], ['cliente@example.com'])
+        event = HistoricoEvento.objects.get(solicitacao_vinculada=order)
+        self.assertEqual(event.canal, HistoricoEvento.CanalComunicacao.EMAIL)

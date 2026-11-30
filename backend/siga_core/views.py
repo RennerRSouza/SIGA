@@ -38,6 +38,8 @@ from .models import (
     NotificacaoInterna, HistoricoEvento
 )
 from .serializers import InventarioSyncSerializer
+from .notification_email import send_customer_update, send_notification_email
+from .stock import RESERVATION_STATES, annotate_stock, calculate_stock
 
 
 class CompanyRequiredMixin(LoginRequiredMixin):
@@ -155,14 +157,16 @@ def mobile_policy(user, rule=None):
             empresa_id=user.empresa_id, tipo_operador_alvo=profile,
         ).first()
     now = timezone.localtime().time()
-    start = rule.horario_inicio if rule else None
-    end = rule.horario_fim if rule else None
+    start = rule.horario_inicio if rule and rule.limite_horario_ativo else None
+    end = rule.horario_fim if rule and rule.limite_horario_ativo else None
     allowed = True
     if start and end:
         allowed = start <= now <= end if start <= end else now >= start or now <= end
     return {
         'tipo_operador_alvo': profile,
-        'limite_edicao_manual_pct': float(rule.limite_edicao_manual_pct) if rule else 20.0,
+        'limite_edicao_manual_pct': float(rule.limite_edicao_manual_pct) if rule else (
+            10.0 if profile == TipoOperador.TERCEIRIZADO else 20.0
+        ),
         'tolerancia_erro_ia_pct': float(rule.tolerancia_erro_ia_pct) if rule else 10.0,
         'exige_justificativa': rule.exige_justificativa if rule else True,
         'bloquear_excesso_edicao': True,
@@ -370,6 +374,63 @@ class RegraOperacionalMobileAPIView(MobileDeviceAPIView):
         return Response(mobile_policy(request.user))
 
 
+class TarefasMobileAPIView(MobileDeviceAPIView):
+    def get(self, request):
+        tasks = NotificacaoInterna.objects.filter(
+            empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+        ).filter(
+            Q(destinatario=request.user) | Q(destinatario__isnull=True, aceita_em__isnull=True),
+        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')[:50]
+        result = []
+        for task in tasks:
+            order = task.solicitacao
+            result.append({
+                'id': task.pk, 'titulo': task.titulo, 'mensagem': task.mensagem,
+                'aberta': task.destinatario_id is None, 'aceita_em': task.aceita_em,
+                'solicitacao': {
+                    'id': order.pk, 'cliente': order.nome_solicitante,
+                    'endereco': order.endereco_evento, 'cep': order.cep_evento,
+                    'inicio': order.data_inicio_evento, 'fim': order.data_fim_evento,
+                    'itens': [str(item) for item in order.itens.all()],
+                } if order else None,
+            })
+        return Response(result)
+
+
+class AceitarTarefaMobileAPIView(MobileDeviceAPIView):
+    def post(self, request, pk):
+        with transaction.atomic():
+            task = get_object_or_404(
+                NotificacaoInterna.objects.select_for_update(),
+                pk=pk, empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+            )
+            if task.aceita_em:
+                if task.aceita_por_id == request.user.pk:
+                    return Response({'id': task.pk, 'aceita_em': task.aceita_em})
+                return Response({'detail': 'Tarefa já aceita.'}, status=409)
+            if task.destinatario_id and task.destinatario_id != request.user.pk:
+                raise APIPermissionDenied('A tarefa está atribuída a outro operador.')
+            task.destinatario = task.aceita_por = request.user
+            task.aceita_em = timezone.now()
+            task.save(update_fields=['destinatario', 'aceita_por', 'aceita_em'])
+            HistoricoEvento.objects.create(
+                empresa=task.empresa, autor=request.user, solicitacao_vinculada=task.solicitacao,
+                tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO, acao='TAREFA_ACEITA',
+                payload={'tarefa': str(task.pk)},
+            )
+            notice = None
+            if task.criada_por_id:
+                notice = NotificacaoInterna.objects.create(
+                    empresa=task.empresa, destinatario_id=task.criada_por_id,
+                    solicitacao=task.solicitacao, titulo='Tarefa aceita',
+                    mensagem=f'{request.user} aceitou a tarefa “{task.titulo}”.',
+                )
+        if notice:
+            send_notification_email(notice, request)
+        return Response({'id': task.pk, 'aceita_em': task.aceita_em})
+
+
 # ==============================================================================
 # 2. ONBOARDING E ACESSO
 # ==============================================================================
@@ -487,7 +548,7 @@ class CadastroEmpresaView(FormView):
             RegraOperacionalMobile.objects.create(
                 empresa=empresa,
                 tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
-                limite_edicao_manual_pct=Decimal('5.0'),
+                limite_edicao_manual_pct=Decimal('10.0'),
                 tolerancia_erro_ia_pct=Decimal('10.0'),
                 exige_justificativa=True,
                 versao=1,
@@ -636,6 +697,9 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
             'itens': itens,
             'logs': logs,
             'itens_com_foto': [item for item in itens if item.foto],
+            'pedidos_locacao': SolicitacaoInteresse.objects.filter(
+                empresa=request.user.empresa, status__in=RESERVATION_STATES,
+            ) if request.user.tipo_operador == TipoOperador.GESTOR else (),
             'pode_auditar': request.user.tipo_operador == TipoOperador.GESTOR
             and inventario.status_auditoria in (
                 Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE,
@@ -647,6 +711,7 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
             raise PermissionDenied
         acao = request.POST.get('acao')
         parecer = (request.POST.get('parecer') or '').strip()
+        pedido = None
 
         with transaction.atomic():
             inventario = get_object_or_404(
@@ -664,8 +729,58 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
                 Inventario.StatusAuditoria.APROVADO if acao == 'APROVAR'
                 else Inventario.StatusAuditoria.REJEITADO
             )
+            pedido_id = request.POST.get('solicitacao')
+            etapa = request.POST.get('etapa_locacao')
+            if pedido_id or etapa:
+                try:
+                    pedido_pk = uuid.UUID(pedido_id or '')
+                except ValueError:
+                    pedido_pk = None
+                pedido = SolicitacaoInteresse.objects.select_for_update().filter(
+                    pk=pedido_pk, empresa=request.user.empresa, status__in=RESERVATION_STATES,
+                ).first()
+                if (
+                    not pedido or etapa not in Inventario.EtapaLocacao.values
+                    or novo_status != Inventario.StatusAuditoria.APROVADO
+                ):
+                    messages.error(request, 'Para vincular um pedido, selecione uma etapa e aprove o inventário.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                etapas = pedido.inventarios_locacao.filter(
+                    status_auditoria=Inventario.StatusAuditoria.APROVADO,
+                ).values_list('etapa_locacao', flat=True)
+                if etapa in etapas or (
+                    etapa == Inventario.EtapaLocacao.DEVOLUCAO and Inventario.EtapaLocacao.ENTREGA not in etapas
+                ):
+                    messages.error(request, 'A entrega deve ser registrada antes da retirada. Cada etapa aceita um inventário.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                quantidades = {}
+                for item in inventario.itens.all():
+                    quantidades[item.classe_ativo_id] = (
+                        quantidades.get(item.classe_ativo_id, 0) + item.qtd_confirmada_humano
+                    )
+                if any(
+                    quantidades.get(item.classe_ativo_id, 0) < item.quantidade_solicitada
+                    for item in pedido.itens.all()
+                ):
+                    messages.error(request, 'A contagem confirmada precisa cobrir todos os itens do pedido.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                inventario.solicitacao = pedido
+                inventario.etapa_locacao = etapa
+                pedido.status_logistica = (
+                    SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA
+                    if etapa == Inventario.EtapaLocacao.ENTREGA
+                    else SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA
+                )
+                pedido.save(update_fields=['status_logistica', 'atualizado_em'])
+                HistoricoEvento.objects.create(
+                    empresa=pedido.empresa, autor=request.user, solicitacao_vinculada=pedido,
+                    tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                    canal=HistoricoEvento.CanalComunicacao.INTERNO,
+                    acao='ETAPA_LOGISTICA_CONCLUIDA',
+                    payload={'status': pedido.status_logistica, 'inventario': str(inventario.pk)},
+                )
             inventario.status_auditoria = novo_status
-            inventario.save(update_fields=['status_auditoria'])
+            inventario.save(update_fields=['status_auditoria', 'solicitacao', 'etapa_locacao'])
 
             LogAuditoria.objects.create(
                 inventario=inventario,
@@ -673,6 +788,8 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
                 parecer=parecer
             )
 
+        if pedido:
+            send_customer_update(pedido, request.user)
         status_label = "aprovado" if novo_status == Inventario.StatusAuditoria.APROVADO else "rejeitado"
         messages.success(request, f"Inventário avaliado com sucesso! Status alterado para: {status_label.upper()}.")
         return redirect('inventario_auditar', inventario_id=inventario.id)
@@ -689,6 +806,12 @@ class ClasseAtivoListView(CompanyRequiredMixin, ListView):
     def get_queryset(self):
         empresa = getattr(self.request.user, 'empresa', None)
         return ClasseAtivo.objects.filter(empresa=empresa).order_by('nome_classe') if empresa else ClasseAtivo.objects.none()
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        today = timezone.localdate()
+        annotate_stock(context['ativos'], self.request.user.empresa, today, today)
+        return context
 
 
 class ClasseAtivoCreateView(CompanyManagerMixin, CreateView):
@@ -802,7 +925,7 @@ class RegraOperacionalView(CompanyManagerMixin, View):
         )
         regra_terc, _ = RegraOperacionalMobile.objects.get_or_create(
             empresa=empresa, tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
-            defaults={'limite_edicao_manual_pct': Decimal('5.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')}
+            defaults={'limite_edicao_manual_pct': Decimal('10.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')}
         )
         return regra_func, regra_terc
 
@@ -902,14 +1025,27 @@ class PortalVitrinePublicaView(View):
         parametros, _ = ParametrosLocacao.objects.get_or_create(empresa=empresa)
         return empresa, parametros
 
+    def render_portal(self, request, empresa, ativos, context):
+        today = timezone.localdate()
+        dates = request.POST if request.method == 'POST' else request.GET
+        try:
+            start = parse_date(dates.get('data_inicio_evento', '')) or today
+            end = parse_date(dates.get('data_fim_evento', '')) or start
+        except ValueError:
+            start = end = today
+        annotate_stock(ativos, empresa, start, max(start, end))
+        return render(request, self.template_name, context)
+
     def get(self, request, subdominio):
         empresa, parametros = self.get_empresa_e_parametros(subdominio)
         ativos = ClasseAtivo.objects.filter(empresa=empresa).order_by('nome_classe')
         form = SolicitacaoInteresseForm(empresa=empresa, initial={
             'telefone_whatsapp': request.GET.get('wpp', ''),
             'nome_solicitante': request.GET.get('nome', ''),
+            'data_inicio_evento': request.GET.get('data_inicio_evento', ''),
+            'data_fim_evento': request.GET.get('data_fim_evento', ''),
         })
-        return render(request, self.template_name, {
+        return self.render_portal(request, empresa, ativos, {
             'empresa': empresa,
             'parametros': parametros,
             'ativos': ativos,
@@ -971,35 +1107,20 @@ class PortalVitrinePublicaView(View):
                     }
                 )
 
-                # Pilar 3: Simula disparo reativo de confirmação no WhatsApp e grava no Audit Trail
-                msg_reativa = (
-                    f"Olá {solicitacao.nome_solicitante}! Recebemos sua consulta para o evento em "
-                    f"{solicitacao.data_inicio_evento:%d/%m/%Y}. Nossa equipe logística está calculando "
-                    f"a viabilidade de rota e retornará em até 24h úteis."
-                )
-                HistoricoEvento.objects.create(
-                    empresa=empresa,
-                    tipo_origem=HistoricoEvento.TipoOrigem.WHATSAPP_BOT,
-                    canal=HistoricoEvento.CanalComunicacao.WHATSAPP,
-                    solicitacao_vinculada=solicitacao,
-                    acao='WHATSAPP_CONFIRMACAO_ENVIADA',
-                    payload={'telefone': solicitacao.telefone_whatsapp, 'mensagem': msg_reativa}
-                )
-
-            return render(request, self.template_name, {
+            return self.render_portal(request, empresa, ativos, {
                 'empresa': empresa,
                 'parametros': parametros,
                 'ativos': ativos,
                 'sucesso_solicitacao': solicitacao,
-                'msg_whatsapp_simulada': msg_reativa,
             })
 
-        return render(request, self.template_name, {
+        return self.render_portal(request, empresa, ativos, {
             'empresa': empresa,
             'parametros': parametros,
             'ativos': ativos,
             'form': form,
             'erro_itens': erro_itens,
+            'token_wpp': request.POST.get('token_wpp', ''),
         })
 
 
@@ -1013,7 +1134,9 @@ class SolicitacaoListView(CompanyRequiredMixin, ListView):
         empresa = getattr(self.request.user, 'empresa', None)
         if not empresa:
             return SolicitacaoInteresse.objects.none()
-        qs = SolicitacaoInteresse.objects.filter(empresa=empresa).prefetch_related('itens__classe_ativo')
+        qs = SolicitacaoInteresse.objects.filter(empresa=empresa).prefetch_related(
+            'itens__classe_ativo', 'inventarios_locacao',
+        )
         status_f = self.request.GET.get('status')
         if status_f and status_f in SolicitacaoInteresse.StatusEsteira.values:
             qs = qs.filter(status=status_f)
@@ -1055,13 +1178,41 @@ class SolicitacaoTriagemUpdateView(CompanyManagerMixin, View):
     def post(self, request, pk):
         empresa = request.user.empresa
         solicitacao = get_object_or_404(SolicitacaoInteresse, pk=pk, empresa=empresa)
+        occurrence = request.POST.get('ocorrencia')
+        if occurrence:
+            return self.record_dispatch(request, solicitacao, occurrence)
         novo_status = request.POST.get('status')
         parecer = (request.POST.get('parecer_logistica') or '').strip()
         cliente_vip = request.POST.get('cliente_vip') == 'on'
 
         if novo_status in SolicitacaoInteresse.StatusEsteira.values:
-            status_anterior = solicitacao.status
             with transaction.atomic():
+                solicitacao = SolicitacaoInteresse.objects.select_for_update().get(pk=solicitacao.pk)
+                status_anterior = solicitacao.status
+                stages = set(solicitacao.inventarios_locacao.filter(
+                    status_auditoria=Inventario.StatusAuditoria.APROVADO,
+                ).values_list('etapa_locacao', flat=True))
+                if novo_status not in RESERVATION_STATES and Inventario.EtapaLocacao.ENTREGA in stages:
+                    messages.error(request, 'Um pedido com entrega registrada deve permanecer no histórico de locações.')
+                    return redirect('solicitacao_list')
+                if novo_status in RESERVATION_STATES and status_anterior not in RESERVATION_STATES:
+                    requested = {}
+                    for item in solicitacao.itens.all():
+                        requested[item.classe_ativo_id] = (
+                            requested.get(item.classe_ativo_id, 0) + item.quantidade_solicitada
+                        )
+                    assets = list(ClasseAtivo.objects.select_for_update().filter(
+                        empresa=empresa, pk__in=requested,
+                    ).order_by('pk'))
+                    availability = calculate_stock(
+                        assets, solicitacao.data_inicio_evento, solicitacao.data_fim_evento,
+                        company=empresa, exclude_order=solicitacao.pk,
+                    )
+                    for asset in assets:
+                        available, _ = availability[asset.pk]
+                        if available is not None and available < requested[asset.pk]:
+                            messages.error(request, f'Estoque insuficiente de {asset.nome_classe} para o período.')
+                            return redirect('solicitacao_list')
                 solicitacao.status = novo_status
                 solicitacao.parecer_logistica = parecer
                 solicitacao.cliente_vip = cliente_vip
@@ -1093,6 +1244,29 @@ class SolicitacaoTriagemUpdateView(CompanyManagerMixin, View):
             messages.success(request, f"Solicitação de '{solicitacao.nome_solicitante}' movida para {solicitacao.get_status_display()}.")
         return redirect('solicitacao_list')
 
+    def record_dispatch(self, request, order, occurrence):
+        stages = SolicitacaoInteresse.StatusLogistica
+        transitions = {
+            stages.AGUARDANDO: stages.ENTREGA_CAMINHO,
+            stages.ENTREGA_REALIZADA: stages.RETIRADA_CAMINHO,
+        }
+        with transaction.atomic():
+            order = SolicitacaoInteresse.objects.select_for_update().get(pk=order.pk)
+            if order.status not in RESERVATION_STATES or transitions.get(order.status_logistica) != occurrence:
+                messages.error(request, 'Esta etapa de deslocamento não está disponível.')
+                return redirect('solicitacao_list')
+            order.status_logistica = occurrence
+            order.save(update_fields=['status_logistica', 'atualizado_em'])
+            HistoricoEvento.objects.create(
+                empresa=order.empresa, solicitacao_vinculada=order, autor=request.user,
+                tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO,
+                acao='DESLOCAMENTO_REGISTRADO', payload={'status': occurrence},
+            )
+        send_customer_update(order, request.user)
+        messages.success(request, order.get_status_logistica_display())
+        return redirect('solicitacao_list')
+
 
 # ==============================================================================
 # 10. PILAR 2 & 4: CENTRAL DE NOTIFICAÇÕES, DIGEST EXECUTIVO E TRILHA DE AUDITORIA
@@ -1104,20 +1278,29 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
     """
     template_name = 'notificacoes/central_notificacoes.html'
 
-    def get(self, request):
-        empresa = getattr(request.user, 'empresa', None)
-        notificacoes = NotificacaoInterna.objects.filter(empresa=empresa).select_related('destinatario')[:30] if empresa else []
-        eventos = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor', 'solicitacao_vinculada')[:40] if empresa else []
-        form = NotificacaoInternaForm(empresa=empresa)
+    def get(self, request, form=None):
+        empresa = request.user.empresa
+        manager = request.user.tipo_operador == TipoOperador.GESTOR
+        notifications = NotificacaoInterna.objects.filter(empresa=empresa).select_related(
+            'destinatario', 'solicitacao', 'aceita_por',
+        ).prefetch_related('solicitacao__itens__classe_ativo')
+        events = HistoricoEvento.objects.none()
+        if manager:
+            events = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor')[:40]
+        else:
+            notifications = notifications.filter(Q(destinatario=request.user) | Q(destinatario__isnull=True))
         return render(request, self.template_name, {
-            'notificacoes': notificacoes,
-            'eventos': eventos,
-            'form': form,
-            'whatsapp_webhook_enabled': settings.WHATSAPP_WEBHOOK_ENABLED,
+            'notificacoes': notifications[:30],
+            'eventos': events,
+            'form': form if form is not None else NotificacaoInternaForm(empresa=empresa),
+            'gerencia_notificacoes': manager,
+            'whatsapp_webhook_enabled': manager and settings.WHATSAPP_WEBHOOK_ENABLED,
         })
 
     def post(self, request):
-        empresa = getattr(request.user, 'empresa', None)
+        if request.user.tipo_operador != TipoOperador.GESTOR:
+            raise PermissionDenied
+        empresa = request.user.empresa
         acao = request.POST.get('acao')
 
         if acao == 'GERAR_DIGEST':
@@ -1142,7 +1325,7 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
             )
 
             with transaction.atomic():
-                NotificacaoInterna.objects.create(
+                digest = NotificacaoInterna.objects.create(
                     empresa=empresa,
                     destinatario=request.user,
                     tipo=NotificacaoInterna.TipoNotificacao.DIGEST_EXECUTIVO,
@@ -1152,22 +1335,28 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
                 HistoricoEvento.objects.create(
                     empresa=empresa,
                     tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
-                    canal=HistoricoEvento.CanalComunicacao.EMAIL,
+                    canal=HistoricoEvento.CanalComunicacao.INTERNO,
                     autor=request.user,
-                    acao='EMAIL_DIGEST_ENVIADO',
+                    acao='DIGEST_GERADO',
                     payload={
                         'novas_solicitacoes': novas_rfq,
                         'divergencias_abertas': divergencias_abertas,
                         'contratos_vencendo_15d': contratos_vencendo,
                     }
                 )
-            messages.success(request, "Digest Executivo Diário consolidado e disparado com sucesso!")
+            messages.success(request, 'Resumo executivo registrado.')
+            warning = send_notification_email(digest, request)
+            if warning:
+                messages.warning(request, warning)
             return redirect('central_notificacoes')
 
         form = NotificacaoInternaForm(request.POST, empresa=empresa)
-        if form.is_valid():
+        if not form.is_valid():
+            return self.get(request, form=form)
+        with transaction.atomic():
             aviso = form.save(commit=False)
             aviso.empresa = empresa
+            aviso.criada_por = request.user
             aviso.save()
             HistoricoEvento.objects.create(
                 empresa=empresa,
@@ -1175,9 +1364,14 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
                 canal=HistoricoEvento.CanalComunicacao.INTERNO,
                 autor=request.user,
                 acao='COMUNICADO_INTERNO_PUBLICADO',
+                solicitacao_vinculada=aviso.solicitacao,
                 payload={'titulo': aviso.titulo, 'tipo': aviso.tipo}
             )
-            messages.success(request, "Comunicado / notificação publicado com sucesso!")
+        messages.success(request, 'Comunicado publicado.')
+        if aviso.tipo == NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL and aviso.destinatario_id:
+            warning = send_notification_email(aviso, request)
+            if warning:
+                messages.warning(request, warning)
         return redirect('central_notificacoes')
 
 

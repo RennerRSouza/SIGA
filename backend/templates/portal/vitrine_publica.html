@@ -64,12 +64,13 @@
             &bull; Status: <span class="badge bg-info text-dark">{{ sucesso_solicitacao.get_status_display }}</span>
           </p>
 
-          <div class="p-3 bg-light rounded border text-start mx-auto mb-4" style="max-width: 650px;">
-            <div class="d-flex align-items-center mb-2 text-success fw-bold">
-              <i class="bi bi-whatsapp fs-5 me-2"></i> Notificação enviada para {{ sucesso_solicitacao.telefone_whatsapp }}:
-            </div>
-            <p class="mb-0 small fst-italic text-secondary">"{{ msg_whatsapp_simulada }}"</p>
-          </div>
+          {% if sucesso_solicitacao.aceita_atualizacoes_email or sucesso_solicitacao.aceita_atualizacoes_whatsapp %}
+          <p class="small mb-3">Preferências de atualização registradas:
+            {% if sucesso_solicitacao.aceita_atualizacoes_email %}e-mail{% endif %}
+            {% if sucesso_solicitacao.aceita_atualizacoes_email and sucesso_solicitacao.aceita_atualizacoes_whatsapp %} e {% endif %}
+            {% if sucesso_solicitacao.aceita_atualizacoes_whatsapp %}WhatsApp{% endif %}.
+          </p>
+          {% endif %}
 
           <a href="{% url 'portal_vitrine' empresa.subdominio %}" class="btn btn-outline-primary">
             <i class="bi bi-plus-circle"></i> Enviar Nova Solicitação
@@ -78,6 +79,20 @@
       </div>
     {% else %}
 
+      <form method="get" class="row g-2 mb-3 align-items-end">
+        {% if token_wpp %}<input type="hidden" name="token" value="{{ token_wpp }}">{% endif %}
+        {% if request.GET.wpp %}<input type="hidden" name="wpp" value="{{ request.GET.wpp }}">{% endif %}
+        {% if request.GET.nome %}<input type="hidden" name="nome" value="{{ request.GET.nome }}">{% endif %}
+        <div class="col-auto">
+          <label for="consulta-inicio" class="form-label">Disponibilidade de</label>
+          <input type="date" id="consulta-inicio" name="data_inicio_evento" value="{{ request.GET.data_inicio_evento }}" class="form-control form-control-sm" required>
+        </div>
+        <div class="col-auto">
+          <label for="consulta-fim" class="form-label">Até</label>
+          <input type="date" id="consulta-fim" name="data_fim_evento" value="{{ request.GET.data_fim_evento }}" class="form-control form-control-sm" required>
+        </div>
+        <div class="col-auto"><button type="submit" class="btn btn-sm btn-outline-primary">Consultar</button></div>
+      </form>
       <form method="post" novalidate>
         {% csrf_token %}
         <input type="hidden" name="token_wpp" value="{{ token_wpp }}">
@@ -120,6 +135,11 @@
                               Quantidade desejada <span class="text-muted">(Mín: {{ ativo.limite_minimo_itens }} | Máx: {{ ativo.limite_maximo_itens }})</span>
                             </label>
                             <input type="number" name="qtd_ativo_{{ ativo.id }}" min="0" max="{{ ativo.limite_maximo_itens }}" value="0" class="form-control form-control-sm">
+                            <p class="small mt-2 mb-0">
+                              Total: {{ ativo.estoque_total|default_if_none:"A consultar" }} ·
+                              Disponível: {{ ativo.disponivel|default_if_none:"A consultar" }}
+                              {% if ativo.proxima_liberacao %}<br>Próxima liberação prevista: {{ ativo.proxima_liberacao|date:"d/m/Y" }}{% endif %}
+                            </p>
                           </div>
                         </div>
                       </div>
@@ -213,6 +233,11 @@
                 <div class="mb-4">
                   <label class="form-label fw-semibold small">Observações do Evento</label>
                   {{ form.observacoes_cliente }}
+                  <fieldset class="mt-3">
+                    <legend class="fs-6">Atualizações de entrega e retirada (opcional)</legend>
+                    <label class="d-block">{{ form.aceita_atualizacoes_email }} Receber por e-mail</label>
+                    <label class="d-block">{{ form.aceita_atualizacoes_whatsapp }} Receber por WhatsApp</label>
+                  </fieldset>
                 </div>
 
                 <button type="submit" class="btn btn-primary btn-lg w-100 fw-bold shadow-sm">

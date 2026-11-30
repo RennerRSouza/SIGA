@@ -17,3 +17,11 @@ O repositório é `RennerRSouza/SIGA`. A alteração parte de `epic/siga-web-adm
 3. Confirme `GET /healthz/` e entre como `demo.gestor.a` e `demo.gestor.b`. Filtre um inventário, registre um parecer e confirme que a segunda empresa recebe 404 no detalhe do lote. Reinicie o serviço e confirme que o parecer persiste. A homologação existente continua válida para o segundo dispositivo.
 
 O banco fica no Neon. A mídia gravada localmente no Render Free pode desaparecer após reinício. Para uso com dados reais, configure armazenamento persistente e teste backup e restauração antes de aceitar uploads.
+
+## Notificações e estoque
+
+- Configure `RESEND_API_KEY` e `SIGA_EMAIL_FROM` no ambiente do Render. Use um remetente verificado no Resend. Atribuições diretas enviam o pedido ao responsável quando vinculado. O gestor pode gerar e enviar o resumo atual pelo mural. A trilha registra quando o provedor aceita a mensagem ou quando não confirma o envio.
+- O futuro cliente mobile pode consultar `GET /api/tarefas/` e aceitar pelo `POST /api/tarefas/<uuid>/aceitar/`. Tarefas abertas aparecem para a equipe elegível e deixam de aparecer para outros operadores após o primeiro aceite. O gestor que criou a tarefa recebe um aviso interno e um e-mail quando configurado.
+- O cliente pode autorizar e-mail, WhatsApp ou ambos na solicitação. A mudança para “a caminho” e a conclusão por inventário disparam atualizações para os canais selecionados. Para WhatsApp, configure `SIGA_WHATSAPP_TOKEN`, `SIGA_WHATSAPP_PHONE_ID`, `SIGA_WHATSAPP_API_VERSION` e `SIGA_WHATSAPP_STATUS_TEMPLATE`. O nome deve apontar para um modelo aprovado em pt-BR com dois parâmetros de corpo, protocolo e situação, nessa ordem.
+- O gestor informa o estoque total por classe de ativo. Pedidos com viabilidade aprovada ou proposta enviada reservam unidades para as datas do evento. Para registrar a movimentação, aprove em Inventários uma contagem de entrega e depois outra de retirada, ambas vinculadas ao mesmo pedido. A retirada aprovada libera a reserva. Uma entrega atrasada para retirada continua reservada até o registro da retirada.
+- Um estoque em branco aparece como “A consultar”. A vitrine mostra disponibilidade prevista e a reserva só ocorre na aprovação pelo gestor.
