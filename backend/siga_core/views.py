@@ -1113,6 +1113,7 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
             'notificacoes': notificacoes,
             'eventos': eventos,
             'form': form,
+            'whatsapp_webhook_enabled': settings.WHATSAPP_WEBHOOK_ENABLED,
         })
 
     def post(self, request):

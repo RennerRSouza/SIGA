@@ -143,7 +143,7 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(client.get(reverse('api_regras')).status_code, 400)
         self.assertEqual(client.get(reverse('api_regras'), **device).data['limite_edicao_manual_pct'], 20)
         response = client.get(reverse('api_catalogo'), **device)
-        self.assertEqual([item['codigo_yolo'] for item in response.data], ['gradil'])
+        self.assertCountEqual([item['codigo_yolo'] for item in response.data], ['gradil', 'mesa_bistro'])
 
         with BytesIO() as output:
             Image.new('RGB', (2, 2)).save(output, format='PNG')
@@ -180,3 +180,23 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(manager.empresa.subdominio, 'locadora-teste')
         self.assertEqual(manager.empresa.regras_operacionais.count(), 2)
         self.assertTrue(manager.empresa.classes_ativos.exists())
+
+    @override_settings(WHATSAPP_WEBHOOK_ENABLED=False)
+    def test_notifications_load_without_whatsapp(self):
+        self.client.force_login(self.manager)
+        response = self.client.get(reverse('central_notificacoes'))
+        self.assertContains(response, 'Notificações e trilha de auditoria')
+        self.assertNotContains(response, '/api/webhooks/whatsapp/')
+
+    def test_user_creation_redirects_to_list_and_repeat_stays_unique(self):
+        self.client.force_login(self.manager)
+        url = reverse('usuario_novo')
+        data = {
+            'first_name': 'Pessoa', 'last_name': 'Teste', 'username': 'novo.operador',
+            'email': 'novo@example.com', 'password': 'example-test-K9P4h',
+            'tipo_operador': 'FUNCIONARIO', 'matricula': 'NOVO-01',
+        }
+        self.assertRedirects(self.client.post(url, data), reverse('usuario_list'))
+        self.assertContains(self.client.get(reverse('usuario_list')), 'novo.operador')
+        self.assertEqual(self.client.post(url, data).status_code, 200)
+        self.assertEqual(Usuario.objects.filter(username='novo.operador').count(), 1)

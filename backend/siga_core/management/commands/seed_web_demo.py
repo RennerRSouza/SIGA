@@ -43,6 +43,10 @@ class Command(BaseCommand):
             asset, _ = ClasseAtivo.objects.get_or_create(
                 empresa=company, nome_classe='Gradil', defaults={'categoria': 'Estruturas'},
             )
+            ClasseAtivo.objects.get_or_create(
+                empresa=company, nome_classe='Mesa Bistrô',
+                defaults={'codigo_yolo': 'mesa_bistro', 'categoria': 'Mobiliário'},
+            )
             now = timezone.now()
             inventory, created = Inventario.objects.get_or_create(
                 pk=uuid5(NAMESPACE_URL, f'{slug}/inventario'),
