@@ -12,6 +12,8 @@ class Empresa(models.Model):
     schema_name = models.CharField(max_length=63, unique=True, help_text="Identificador único para schema/tenant")
     subdominio = models.CharField(max_length=63, unique=True)
     status_ativo = models.BooleanField(default=True)
+    dias_inatividade_terceirizado = models.PositiveIntegerField(null=True, blank=True)
+    dias_inatividade_dispositivo = models.PositiveIntegerField(null=True, blank=True)
     criado_em = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -30,6 +32,15 @@ class Usuario(AbstractUser):
     cpf = models.CharField(max_length=14, unique=True, null=True, blank=True)
     tipo_operador = models.CharField(max_length=20, choices=TipoOperador.choices, default=TipoOperador.FUNCIONARIO)
     status_ativo = models.BooleanField(default=True)
+    ultima_atividade = models.DateTimeField(null=True, blank=True)
+
+    def bloqueado_por_inatividade(self, empresa=None):
+        if self.tipo_operador != TipoOperador.TERCEIRIZADO or not self.empresa_id:
+            return False
+        empresa = empresa or self.empresa
+        days = empresa.dias_inatividade_terceirizado
+        latest = max(filter(None, (self.ultima_atividade, self.last_login, self.date_joined)))
+        return bool(days and latest < timezone.now() - timezone.timedelta(days=days))
 
     def __str__(self):
         return f"{self.get_full_name() or self.username} [{self.get_tipo_operador_display()}]"
@@ -108,6 +119,16 @@ class DispositivoMovel(models.Model):
     )
     data_registro = models.DateTimeField(default=timezone.now, verbose_name="Data de Registro")
     ultima_atuacao = models.DateTimeField(default=timezone.now, verbose_name="Última Atuação")
+    reativado_em = models.DateTimeField(null=True, blank=True)
+
+    def bloqueado_por_inatividade(self, usuario=None, empresa=None):
+        usuario = usuario or self.usuario_responsavel
+        if not usuario or usuario.tipo_operador not in (TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO):
+            return False
+        empresa = empresa or self.empresa
+        days = empresa.dias_inatividade_dispositivo
+        latest = max(filter(None, (self.ultima_atuacao, self.reativado_em)))
+        return bool(days and latest < timezone.now() - timezone.timedelta(days=days))
 
     @property
     def dias_sem_atuacao(self):

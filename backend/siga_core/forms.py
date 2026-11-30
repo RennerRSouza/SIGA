@@ -9,6 +9,13 @@ from .models import (
     ParametrosLocacao, SolicitacaoInteresse, NotificacaoInterna
 )
 
+
+class LimiteInatividadeForm(forms.Form):
+    dias = forms.IntegerField(
+        min_value=1, max_value=3650, required=False, label='Dias de inatividade',
+        widget=forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Desativado'}),
+    )
+
 # ==============================================================================
 # ONBOARDING (EMPRESA + GESTOR)
 # ==============================================================================

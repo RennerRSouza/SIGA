@@ -1,0 +1,11 @@
+{% if user.tipo_operador == 'GESTOR' %}
+<form method="post" action="{{ rota_inatividade }}" class="border rounded p-3 mb-3">
+  {% csrf_token %}
+  <div class="d-flex gap-2 align-items-center flex-wrap">
+    {{ regra_inatividade.dias.label_tag }}
+    <div style="width: 8rem">{{ regra_inatividade.dias }}</div>
+    <button class="btn btn-outline-primary btn-sm" type="submit">Salvar regra</button>
+  </div>
+  <div class="form-text">{{ descricao_inatividade }} Deixe em branco para desativar.</div>
+</form>
+{% endif %}

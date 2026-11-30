@@ -15,7 +15,7 @@ from rest_framework.test import APIClient
 from PIL import Image
 
 from .models import (
-    ClasseAtivo, Empresa, HistoricoEvento, Inventario, ItemInventario, ItemSolicitacaoInteresse,
+    ClasseAtivo, DispositivoMovel, Empresa, HistoricoEvento, Inventario, ItemInventario, ItemSolicitacaoInteresse,
     LogAuditoria, NotificacaoInterna, RegraOperacionalMobile, SolicitacaoInteresse, Usuario,
 )
 from .forms import RegraOperacionalForm
@@ -328,3 +328,77 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(payload['to'], ['cliente@example.com'])
         event = HistoricoEvento.objects.get(solicitacao_vinculada=order)
         self.assertEqual(event.canal, HistoricoEvento.CanalComunicacao.EMAIL)
+
+    def test_asset_deletion_requires_manager_and_preserves_history(self):
+        used = self.inventory.itens.get().classe_ativo
+        unused = ClasseAtivo.objects.create(empresa=self.manager.empresa, nome_classe='Ativo sem vínculos')
+        url = reverse('ativo_excluir', args=[unused.pk])
+        self.client.force_login(self.operator)
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.client.force_login(self.other_manager)
+        self.assertEqual(self.client.post(url).status_code, 404)
+        self.client.force_login(self.manager)
+        self.assertContains(self.client.get(url), unused.nome_classe)
+        self.assertRedirects(self.client.post(url), reverse('ativo_list'))
+        self.assertFalse(ClasseAtivo.objects.filter(pk=unused.pk).exists())
+        self.assertRedirects(self.client.post(reverse('ativo_excluir', args=[used.pk])), reverse('ativo_list'))
+        self.assertTrue(ClasseAtivo.objects.filter(pk=used.pk).exists())
+
+    def test_third_party_inactivity_and_manual_reactivation(self):
+        company = self.manager.empresa
+        old = timezone.now() - timedelta(days=11)
+        contractor = Usuario.objects.create_user(
+            username='terceirizado-inativo', empresa=company, tipo_operador='TERCEIRIZADO',
+            date_joined=old, ultima_atividade=old,
+        )
+        self.client.force_login(self.manager)
+        self.assertRedirects(
+            self.client.post(reverse('usuario_inatividade'), {'dias': '10'}), reverse('usuario_list'),
+        )
+        self.assertContains(self.client.get(reverse('usuario_list')), 'Bloqueado por inatividade')
+        api = APIClient()
+        api.force_authenticate(Usuario.objects.get(pk=contractor.pk))
+        self.assertEqual(api.get(reverse('api_regras')).status_code, 403)
+        employee = Usuario.objects.create_user(
+            username='funcionario-inativo', empresa=company, date_joined=old, ultima_atividade=old,
+        )
+        api.force_authenticate(employee)
+        self.assertEqual(api.get(reverse('api_regras')).status_code, 200)
+        session = Client()
+        session.force_login(contractor)
+        Usuario.objects.filter(pk=contractor.pk).update(last_login=old)
+        self.assertEqual(session.get(reverse('dashboard')).status_code, 403)
+        target = reverse('usuario_status', args=[contractor.pk])
+        self.client.post(target, {'acao': 'ATIVAR'})
+        self.assertEqual(session.get(reverse('dashboard')).status_code, 200)
+        self.client.post(target, {'acao': 'BLOQUEAR'})
+        self.assertEqual(session.get(reverse('dashboard')).status_code, 403)
+        self.client.post(reverse('usuario_inatividade'), {'dias': ''})
+        company.refresh_from_db()
+        self.assertIsNone(company.dias_inatividade_terceirizado)
+
+    def test_employee_and_contractor_devices_expire_and_can_be_unlocked(self):
+        old = timezone.now() - timedelta(days=11)
+        contractor = Usuario.objects.create_user(
+            username='operador-terceirizado', empresa=self.manager.empresa, tipo_operador='TERCEIRIZADO',
+        )
+        self.client.force_login(self.manager)
+        self.client.post(reverse('dispositivo_inatividade'), {'dias': '10'})
+        for user in (self.operator, contractor, self.manager):
+            with self.subTest(profile=user.tipo_operador):
+                device = DispositivoMovel.objects.create(
+                    empresa=self.manager.empresa, usuario_responsavel=user,
+                    uuid_dispositivo=f'TEST-{user.tipo_operador}', ultima_atuacao=old,
+                )
+                api = APIClient()
+                api.force_authenticate(Usuario.objects.get(pk=user.pk))
+                headers = {'HTTP_X_DEVICE_UUID': device.uuid_dispositivo}
+                result = api.get(reverse('api_regras'), **headers)
+                if user == self.manager:
+                    self.assertEqual(result.status_code, 200)
+                else:
+                    self.assertEqual(result.status_code, 403)
+                    device.refresh_from_db()
+                    self.assertEqual(device.ultima_atuacao, old)
+                    self.client.post(reverse('dispositivo_status', args=[device.pk]), {'acao': 'AUTORIZAR'})
+                    self.assertEqual(api.get(reverse('api_regras'), **headers).status_code, 200)

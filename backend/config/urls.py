@@ -32,6 +32,8 @@ from siga_core.views import (
     ClasseAtivoListView,
     ClasseAtivoCreateView,
     ClasseAtivoUpdateView,
+    ClasseAtivoDeleteView,
+    LimiteInatividadeView,
 
     # Usuários & Equipe (UC01)
     UsuarioListView,
@@ -73,11 +75,15 @@ urlpatterns = [
     path('ativos/', ClasseAtivoListView.as_view(), name='ativo_list'),
     path('ativos/novo/', ClasseAtivoCreateView.as_view(), name='ativo_novo'),
     path('ativos/<int:pk>/editar/', ClasseAtivoUpdateView.as_view(), name='ativo_editar'),
+    path('ativos/<int:pk>/excluir/', ClasseAtivoDeleteView.as_view(), name='ativo_excluir'),
 
     # 4. Gestão de Usuários (UC01)
     path('usuarios/', UsuarioListView.as_view(), name='usuario_list'),
     path('usuarios/novo/', UsuarioCreateView.as_view(), name='usuario_novo'),
     path('usuarios/<uuid:pk>/status/', UsuarioToggleStatusView.as_view(), name='usuario_status'),
+    path('usuarios/inatividade/', LimiteInatividadeView.as_view(
+        campo='dias_inatividade_terceirizado', destino='usuario_list',
+    ), name='usuario_inatividade'),
 
     # 5. Regras Operacionais da IA Mobile (UC02)
     path('regras/', RegraOperacionalView.as_view(), name='regras_config'),
@@ -85,6 +91,9 @@ urlpatterns = [
     # 6. Dispositivos Móveis Homologados (UC05)
     path('dispositivos/', DispositivoListView.as_view(), name='dispositivo_list'),
     path('dispositivos/<uuid:pk>/status/', DispositivoToggleStatusView.as_view(), name='dispositivo_status'),
+    path('dispositivos/inatividade/', LimiteInatividadeView.as_view(
+        campo='dias_inatividade_dispositivo', destino='dispositivo_list',
+    ), name='dispositivo_inatividade'),
 
     # 7. Autenticação e Onboarding Web
     path('login/', SigaLoginView.as_view(), name='login'),

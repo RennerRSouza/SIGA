@@ -7,6 +7,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
 from .models import ClasseAtivo, ItemInventario
+from .access import web_access_denied
 
 
 def image_response(field):
@@ -26,7 +27,7 @@ def image_response(field):
 @require_safe
 def protected_media(request, name):
     user = request.user
-    if not user.empresa_id or not user.status_ativo or not user.empresa.status_ativo:
+    if web_access_denied(request):
         raise Http404
     if name.startswith('contagens_fotos/'):
         item = ItemInventario.objects.filter(inventario__empresa_id=user.empresa_id, foto=name).first()

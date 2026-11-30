@@ -10,6 +10,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
+from django.db.models.deletion import ProtectedError
 from django.db.models import Case, When, Value, IntegerField, CharField, Q
 from django.db.models.functions import Cast
 from django.utils import timezone
@@ -40,15 +41,17 @@ from .models import (
 from .serializers import InventarioSyncSerializer
 from .notification_email import send_customer_update, send_notification_email
 from .stock import RESERVATION_STATES, annotate_stock, calculate_stock
+from .access import register_user_activity, web_access_denied
+from .forms import LimiteInatividadeForm
 
 
 class CompanyRequiredMixin(LoginRequiredMixin):
     def dispatch(self, request, *args, **kwargs):
         user = request.user
-        if user.is_authenticated and (
-            not user.empresa_id or not user.status_ativo or not user.empresa.status_ativo
-        ):
-            raise PermissionDenied
+        if user.is_authenticated:
+            if web_access_denied(request):
+                raise PermissionDenied
+            register_user_activity(user)
         return super().dispatch(request, *args, **kwargs)
 
 
@@ -82,6 +85,10 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
 
     if dispositivo:
         validar_vinculo_dispositivo(dispositivo, usuario)
+        if dispositivo.bloqueado_por_inatividade(usuario, empresa):
+            raise PermissionDenied('Dispositivo bloqueado por inatividade. Solicite a liberação ao gestor.')
+        if dispositivo.status_autorizacao != DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            return dispositivo, False
         campos_update = ['ultima_atuacao']
         dispositivo.ultima_atuacao = agora
         if not dispositivo.usuario_responsavel:
@@ -129,6 +136,8 @@ def mobile_device(request, user=None, *, from_login=False):
     user = user or request.user
     if not user.status_ativo or not user.empresa_id or not user.empresa.status_ativo:
         raise APIPermissionDenied('Usuário ou empresa desativada.')
+    if user.bloqueado_por_inatividade():
+        raise APIPermissionDenied('Usuário bloqueado por inatividade. Solicite a liberação ao gestor.')
 
     device_id = request.headers.get('X-Device-UUID')
     model = request.headers.get('X-Device-Model')
@@ -136,6 +145,7 @@ def mobile_device(request, user=None, *, from_login=False):
         device_id = device_id or request.data.get('device_uuid')
         model = model or request.data.get('device_model')
     if device_id is None and not settings.MOBILE_DEVICE_REQUIRED:
+        register_user_activity(user)
         return None
     if not isinstance(device_id, str) or not 1 <= len(device_id.strip()) <= 100:
         raise APIValidationError({'error': 'Informe um identificador de dispositivo válido.'})
@@ -145,6 +155,8 @@ def mobile_device(request, user=None, *, from_login=False):
         device, _ = registrar_e_verificar_dispositivo(user, device_id, model)
     except PermissionDenied as error:
         raise APIPermissionDenied(str(error)) from error
+    if device.status_autorizacao == DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+        register_user_activity(user)
     return device
 
 
@@ -451,7 +463,11 @@ class SigaLoginView(auth_views.LoginView):
         if not usuario.status_ativo or (empresa and not empresa.status_ativo):
             form.add_error(None, 'Usuário ou empresa desativada.')
             return self.form_invalid(form)
+        if usuario.bloqueado_por_inatividade():
+            form.add_error(None, 'Usuário bloqueado por inatividade. Solicite a liberação ao gestor.')
+            return self.form_invalid(form)
 
+        dispositivo = None
         if empresa:
             header_uuid = (self.request.headers.get('X-Device-UUID') or '').strip()
             post_uuid = (self.request.POST.get('device_uuid') or '').strip()
@@ -483,7 +499,11 @@ class SigaLoginView(auth_views.LoginView):
                 hash_curto = hashlib.sha256(f"{ua}:{ip}:{usuario.username}".encode()).hexdigest()[:8].upper()
                 device_uuid = f"WEB-{hash_curto}"
 
-            dispositivo, _ = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+            try:
+                dispositivo, _ = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+            except PermissionDenied as error:
+                form.add_error(None, str(error))
+                return self.form_invalid(form)
             if dispositivo:
                 if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
                     form.add_error(
@@ -500,7 +520,10 @@ class SigaLoginView(auth_views.LoginView):
                     )
                     return self.form_invalid(form)
 
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        if dispositivo:
+            self.request.session['siga_dispositivo'] = str(dispositivo.pk)
+        return response
 
 
 class CadastroEmpresaView(FormView):
@@ -841,6 +864,36 @@ class ClasseAtivoUpdateView(CompanyManagerMixin, UpdateView):
         return ClasseAtivo.objects.filter(empresa=empresa)
 
 
+class ClasseAtivoDeleteView(CompanyManagerMixin, View):
+    def get(self, request, pk):
+        asset = get_object_or_404(ClasseAtivo, pk=pk, empresa=request.user.empresa)
+        return render(request, 'ativos/ativo_confirm_delete.html', {'ativo': asset})
+
+    def post(self, request, pk):
+        asset = get_object_or_404(ClasseAtivo, pk=pk, empresa=request.user.empresa)
+        try:
+            asset.delete()
+        except ProtectedError:
+            messages.error(request, 'Este ativo está vinculado a inventários ou solicitações e precisa permanecer no histórico.')
+        else:
+            messages.success(request, 'Ativo excluído do catálogo.')
+        return redirect('ativo_list')
+
+
+class LimiteInatividadeView(CompanyManagerMixin, View):
+    campo = None
+    destino = None
+
+    def post(self, request):
+        form = LimiteInatividadeForm(request.POST)
+        if form.is_valid():
+            Empresa.objects.filter(pk=request.user.empresa_id).update(**{self.campo: form.cleaned_data['dias']})
+            messages.success(request, 'Regra de inatividade atualizada.')
+        else:
+            messages.error(request, form.errors['dias'][0])
+        return redirect(self.destino)
+
+
 # ==============================================================================
 # 6. MÓDULO DE USUÁRIOS E EQUIPE (UC01)
 # ==============================================================================
@@ -854,8 +907,16 @@ class UsuarioListView(CompanyRequiredMixin, ListView):
         if not empresa:
             return Usuario.objects.none()
         return Usuario.objects.filter(empresa=empresa).select_related(
-            'perfil_funcionario', 'perfil_terceirizado'
+            'perfil_funcionario', 'perfil_terceirizado', 'empresa',
         ).order_by('-date_joined')
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            regra_inatividade=LimiteInatividadeForm(initial={
+                'dias': self.request.user.empresa.dias_inatividade_terceirizado,
+            }),
+            **kwargs,
+        )
 
 
 class UsuarioCreateView(CompanyManagerMixin, FormView):
@@ -905,8 +966,13 @@ class UsuarioToggleStatusView(CompanyManagerMixin, View):
         if user.pk == request.user.pk:
             messages.error(request, 'Você não pode desativar a própria conta.')
             return redirect('usuario_list')
-        user.status_ativo = not user.status_ativo
-        user.save(update_fields=['status_ativo'])
+        action = request.POST.get('acao')
+        user.status_ativo = action == 'ATIVAR' if action in {'ATIVAR', 'BLOQUEAR'} else not user.status_ativo
+        fields = ['status_ativo']
+        if user.status_ativo:
+            user.ultima_atividade = timezone.now()
+            fields.append('ultima_atividade')
+        user.save(update_fields=fields)
         status_txt = "ativado" if user.status_ativo else "desativado"
         messages.info(request, f"Usuário '{user.username}' {status_txt}.")
         return redirect('usuario_list')
@@ -977,7 +1043,7 @@ class DispositivoListView(CompanyRequiredMixin, ListView):
 
         return (
             DispositivoMovel.objects.filter(empresa=empresa)
-            .select_related('usuario_responsavel')
+            .select_related('usuario_responsavel', 'empresa')
             .annotate(
                 ordem_pendente=Case(
                     When(status_autorizacao=DispositivoMovel.StatusAutorizacao.PENDENTE, then=Value(0)),
@@ -986,6 +1052,14 @@ class DispositivoListView(CompanyRequiredMixin, ListView):
                 )
             )
             .order_by('ordem_pendente', '-ultima_atuacao')
+        )
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            regra_inatividade=LimiteInatividadeForm(initial={
+                'dias': self.request.user.empresa.dias_inatividade_dispositivo,
+            }),
+            **kwargs,
         )
 
 
@@ -1005,7 +1079,9 @@ class DispositivoToggleStatusView(CompanyManagerMixin, View):
             else:
                 disp.status_autorizacao = DispositivoMovel.StatusAutorizacao.AUTORIZADO
 
-        disp.save(update_fields=['status_autorizacao'])
+        if disp.status_autorizacao == DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            disp.reativado_em = timezone.now()
+        disp.save(update_fields=['status_autorizacao', 'reativado_em'])
         messages.info(request, f"Dispositivo '{disp.modelo or disp.uuid_dispositivo}' agora está {disp.status_autorizacao}.")
         return redirect('dispositivo_list')
 
