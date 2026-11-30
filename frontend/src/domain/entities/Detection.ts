@@ -14,6 +14,8 @@ export interface GuideAnchor {
 
 export interface Detection {
   box: BoundingBox;
+  /** Caixa observada antes de recentralizar o marcador. null indica uma lacuna inferida. */
+  maskBox?: BoundingBox | null;
   score: number;
   classId: number;
   label: string;

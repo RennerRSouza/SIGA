@@ -106,8 +106,24 @@ export class YoloDetector implements ObjectDetector {
     const inputSize = inputShape[isNHWC ? 1 : inputShape.length - 1];
 
     if (!useSahi2x2) {
-      const inputFloats = await preprocessImage(imageUri, inputSize, isNHWC);
-      return this.runTensorInference(model, inputFloats, inputSize, outputShape);
+      const {tensor, meta} = await preprocessImage(imageUri, inputSize, isNHWC);
+      const fullImage = {
+        index: -1,
+        row: -1,
+        col: -1,
+        x: 0,
+        y: 0,
+        width: meta.resizedW,
+        height: meta.resizedH,
+      };
+      return remapTileDetectionsToFullImage(
+        this.runTensorInference(model, tensor, inputSize, outputShape),
+        fullImage,
+        meta,
+        fullImage.width,
+        fullImage.height,
+        inputSize,
+      );
     }
 
     const decoded = await decodeImageRgbaForSahi(imageUri, 1280);

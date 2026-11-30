@@ -23,6 +23,18 @@ const makeDet = (
 });
 
 describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
+  it('centraliza o número entre as juntas locais quando as duas bordas desviam juntas', () => {
+    const ys = [0.82, 0.76, 0.70, 0.64, 0.58, 0.52, 0.46, 0.40, 0.34];
+    const dets = ys.flatMap(y => {
+      const offset = y === 0.58 ? 0.012 : 0;
+      return [makeDet(0.4 + offset, y), makeDet(0.6 + offset, y)];
+    });
+    const result = filtrarEParearDeteccoes(dets);
+    const item = result.find(det => Math.abs((det.guideFrom?.[0]?.y ?? 0) - 0.58) < 0.001);
+    expect(item).toBeDefined();
+    expect(item!.box.x + item!.box.width / 2).toBeCloseTo(0.512, 4);
+  });
+
   it('elimina marcações repetidas na mesma fila e pareia filas verticais afuniladas no topo', () => {
     const pitch = 75;
     // Simula 5 mesas empilhadas verticalmente com afunilamento natural de largura e passo no topo
@@ -208,6 +220,11 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     const reais = out.filter(d => d.predictedCenter === false);
     expect(previstas).toHaveLength(1);
     expect(reais).toHaveLength(5);
+    expect(previstas[0].maskBox).toBeNull();
+    for (const item of reais) {
+      expect(dets.some(original => original.box === item.maskBox)).toBe(true);
+      expect(item.maskBox).not.toEqual(item.box);
+    }
     for (const item of out) {
       expect(item.guideFrom).toHaveLength(1);
       const cx = item.box.x + item.box.width / 2;

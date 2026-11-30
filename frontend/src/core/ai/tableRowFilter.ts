@@ -61,6 +61,8 @@ export interface ProjectedJoint {
   scale: number;
   isPredictedSlot?: boolean;
   slotReason?: 'real_joint' | 'internal_gap' | 'lead_partner' | 'trail_partner';
+  supportingStep?: number;
+  requiresScrew?: boolean;
 }
 
 export type DiagnosticSlotSource = 'ai_detected' | 'assumed_no_ai';
@@ -1438,6 +1440,7 @@ function makeCenteredObjectDetection(
   const cx = clamp01(center.x);
   const cy = clamp01(center.y);
   return {
+    maskBox: predictedCenter ? null : templateDet.box,
     box: {
       x: Math.max(0, cx - halfW),
       y: Math.max(0, cy - halfH),
@@ -1645,6 +1648,7 @@ export function alinharEPreverFaltantesNaFila(
   pitch: number | null | undefined,
   cfg: TableRowFilterConfig,
   minStepFloorL = 0.011,
+  referenceStep?: (l: number, y: number) => number,
 ): ProjectedJoint[] {
   const initialOrdered = [...primaryRow.joints].sort((a, b) => a.l - b.l);
   if (initialOrdered.length === 0) {
@@ -1676,8 +1680,9 @@ export function alinharEPreverFaltantesNaFila(
     lPos: number,
     template: ProjectedJoint,
     slotReason: 'internal_gap' | 'lead_partner' | 'trail_partner',
+    transversePosition?: number,
   ): ProjectedJoint => {
-    const tPos = reta.evalAt(lPos);
+    const tPos = transversePosition ?? reta.evalAt(lPos);
     const pos = unprojectPoint(lPos, tPos, frame);
     const cx = clamp01(pos.x);
     const cy = clamp01(pos.y);
@@ -1728,11 +1733,16 @@ export function alinharEPreverFaltantesNaFila(
       const avgY = (curr.cy + next.cy) / 2;
       const avgLocalBoxL =
         0.5 * (getJointAxisExtentL(curr.det.box, frame) + getJointAxisExtentL(next.det.box, frame));
-      const expectedStep = Math.max(stepAtHeight(lMid, avgY), 0.85 * avgLocalBoxL);
+      const localStep = Math.max(stepAtHeight(lMid, avgY), 0.85 * avgLocalBoxL);
+      const borrowedStep = referenceStep?.(lMid, avgY) ?? localStep;
+      const expectedStep = Math.min(localStep, Math.max(borrowedStep, 0.5 * avgLocalBoxL));
 
       const maxBridgeGap = 5.2 * expectedStep;
-      if (gap >= 1.65 * expectedStep && gap <= maxBridgeGap) {
-        const numSteps = Math.min(4, Math.round(gap / expectedStep));
+      // Testa lacunas menores só quando o escaneamento pode confirmar uma junta.
+      const requiresScrew = gap < 1.65 * expectedStep;
+      const minBridgeGap = (referenceStep ? 1.35 : 1.65) * expectedStep;
+      if (gap >= minBridgeGap && gap <= maxBridgeGap) {
+        const numSteps = Math.max(2, Math.min(4, Math.round(gap / expectedStep)));
         const missingCount = Math.max(0, numSteps - 1);
         for (let m = 1; m <= missingCount; m++) {
           let lPred = curr.l + (m / numSteps) * gap;
@@ -1744,7 +1754,18 @@ export function alinharEPreverFaltantesNaFila(
             lPred = partnerMatch.l;
           }
           const template = curr.det.score >= next.det.score ? curr : next;
-          resultSlots.push(createPredictedSlotAt(lPred, template, 'internal_gap'));
+          const localT = referenceStep
+            ? curr.t + ((lPred - curr.l) / gap) * (next.t - curr.t)
+            : undefined;
+          const predicted = createPredictedSlotAt(lPred, template, 'internal_gap', localT);
+          predicted.requiresScrew = requiresScrew;
+          // Uma junta oclusa pode ser inferida se o vão contiver passos inteiros da referência.
+          if (!requiresScrew && referenceStep !== undefined &&
+            borrowedStep <= 0.85 * localStep &&
+            Math.abs(gap / numSteps - borrowedStep) <= 0.20 * borrowedStep) {
+            predicted.supportingStep = borrowedStep;
+          }
+          resultSlots.push(predicted);
         }
       }
     }
@@ -1958,6 +1979,58 @@ function toDiagnosticRow(
   };
 }
 
+function groupRowsInFrame(
+  joints: Detection[],
+  directObjects: Detection[],
+  frame: OrientationFrame,
+  pitch: number | null | undefined,
+  cfg: TableRowFilterConfig,
+) {
+  const {medL, medNormL, medT, medW, medH} = getMedianJointExtents(joints, frame, pitch);
+  const dedupStepFloorBase = Math.max(0.008, medNormL * 0.62);
+  const predStepFloorBase = Math.max(0.012, medNormL * 0.9);
+
+  const {rows: rawRows, discardedMicroRows} = identificarFilasTableJointDetalhado(
+    joints,
+    frame,
+    pitch,
+    cfg,
+  );
+
+  const dedupedResults = rawRows.map(r =>
+    eliminarRepetidasNaFilaDetalhado(r, frame, pitch, cfg, rawRows, dedupStepFloorBase),
+  );
+  const dedupedRows = dedupedResults.map(res => res.row);
+  const removedByRowIdInitial = new Map<number, ProjectedJoint[]>();
+  dedupedResults.forEach(res => removedByRowIdInitial.set(res.row.id, res.removedDuplicates));
+
+  const {rows: cleanRows, removedByRowId} = fundirFilasParalelasColadas(
+    dedupedRows,
+    removedByRowIdInitial,
+    frame,
+    pitch,
+    cfg,
+    medT,
+    dedupStepFloorBase,
+  );
+
+  const {pairs: initialPairs, unpaired: initialUnpaired} = parearFilasDeMesas(
+    cleanRows,
+    directObjects,
+    frame,
+    pitch,
+    cfg,
+    {
+      medL,
+      medT,
+    },
+  );
+  return {
+    frame, rawRows, discardedMicroRows, cleanRows, removedByRowId, initialPairs, initialUnpaired,
+    dedupStepFloorBase, predStepFloorBase, medT, medH, medW,
+  };
+}
+
 /**
  * Executa o pipeline completo de filtragem espacial 3D retornando também os metadados
  * diagnósticos de todas as filas interpretadas, pares, micro-filas descartadas e slots
@@ -2002,47 +2075,47 @@ export function filtrarEParearDeteccoesComDiagnostico(
 
   const orientationSource =
     joints.length >= 2 ? joints.map(getDetectionCenter) : rawDetections.map(getDetectionCenter);
-  const frame = estimarOrientacaoDominante(orientationSource);
+  const initialFrame = estimarOrientacaoDominante(orientationSource);
+  let grouping = groupRowsInFrame(joints, directObjects, initialFrame, pitch, cfg);
+  // Trilhos vizinhos sem par podem ser fragmentos produzidos por um eixo enviesado.
+  // Cada fila vota uma vez na direção para que uma pilha densa não domine a estimativa.
+  const crowded = grouping.initialUnpaired.some((row, i, orphanRows) => {
+    const next = orphanRows[i + 1];
+    return next && next.id === row.id + 1 &&
+      Math.abs(next.tAtMid - row.tAtMid) < cfg.minPairWidthBase &&
+      Math.min(row.lMax, next.lMax) > Math.max(row.lMin, next.lMin);
+  });
+  if (crowded && grouping.initialPairs.length > 0) {
+    const slopes = grouping.cleanRows.filter(row => row.joints.length >= 4).map(row => row.fit.slope);
+    const correction = Math.atan(median(slopes));
+    const correctedAngle = Math.atan2(initialFrame.uL.y, initialFrame.uL.x) + correction;
+    const correctedDeg = Math.round(correctedAngle * 180 / Math.PI);
+    // Testa o grau estimado e os vizinhos para cobrir a resolução angular do estimador.
+    for (const offset of [0, -1, 1]) {
+      const theta = ((correctedDeg + offset) * Math.PI) / 180;
+      const uL = {x: Math.cos(theta), y: Math.sin(theta)};
+      const candidate = groupRowsInFrame(
+        joints, directObjects, {uL, uT: {x: -uL.y, y: uL.x}}, pitch, cfg,
+      );
+      const pairedSupport = (pairs: Array<[DetectedRow, DetectedRow]>) =>
+        pairs.reduce((total, [a, b]) => total + a.joints.length + b.joints.length, 0);
+      if (
+        candidate.initialPairs.length >= grouping.initialPairs.length &&
+        candidate.initialUnpaired.length < grouping.initialUnpaired.length &&
+        pairedSupport(candidate.initialPairs) >= pairedSupport(grouping.initialPairs)
+      ) {
+        grouping = candidate;
+        if (grouping.initialUnpaired.length === 0) {
+          break;
+        }
+      }
+    }
+  }
+  const {
+    frame, rawRows, discardedMicroRows, cleanRows, removedByRowId, initialPairs, initialUnpaired,
+    dedupStepFloorBase, predStepFloorBase, medT, medH, medW,
+  } = grouping;
   const orientationDeg = ((Math.atan2(frame.uL.y, frame.uL.x) * 180) / Math.PI + 360) % 360;
-  const {medL, medNormL, medT, medW, medH} = getMedianJointExtents(joints, frame, pitch);
-  const dedupStepFloorBase = Math.max(0.008, medNormL * 0.62);
-  const predStepFloorBase = Math.max(0.012, medNormL * 0.9);
-
-  const {rows: rawRows, discardedMicroRows} = identificarFilasTableJointDetalhado(
-    joints,
-    frame,
-    pitch,
-    cfg,
-  );
-
-  const dedupedResults = rawRows.map(r =>
-    eliminarRepetidasNaFilaDetalhado(r, frame, pitch, cfg, rawRows, dedupStepFloorBase),
-  );
-  const dedupedRows = dedupedResults.map(res => res.row);
-  const removedByRowIdInitial = new Map<number, ProjectedJoint[]>();
-  dedupedResults.forEach(res => removedByRowIdInitial.set(res.row.id, res.removedDuplicates));
-
-  const {rows: cleanRows, removedByRowId} = fundirFilasParalelasColadas(
-    dedupedRows,
-    removedByRowIdInitial,
-    frame,
-    pitch,
-    cfg,
-    medT,
-    dedupStepFloorBase,
-  );
-
-  const {pairs: initialPairs, unpaired: initialUnpaired} = parearFilasDeMesas(
-    cleanRows,
-    directObjects,
-    frame,
-    pitch,
-    cfg,
-    {
-      medL,
-      medT,
-    },
-  );
 
   // Absorve fragmentos unpaired que são continuação longitudinal de um trilho pareado ou ruído interno do corredor
   let activeCleanRows = [...cleanRows];
@@ -2197,7 +2270,17 @@ export function filtrarEParearDeteccoesComDiagnostico(
     screwSnapped?: boolean;
   } => {
     const reason = slot.slotReason ?? 'internal_gap';
-    const expectedStep = stepEstimatorGlobal(slot.l, slot.cy);
+    const expectedStep = slot.supportingStep ?? stepEstimatorGlobal(slot.l, slot.cy);
+    const acceptGeometry = () => {
+      if (acceptedAssumedAnchors.some(
+        anchor => Math.abs(anchor.l - slot.l) < expectedStep * 0.45 &&
+          Math.abs(anchor.t - slot.t) < Math.max(0.01, medT * 0.5),
+      )) {
+        return {accepted: false, cx: slot.cx, cy: slot.cy, l: slot.l, t: slot.t};
+      }
+      acceptedAssumedAnchors.push({cx: clamp01(slot.cx), cy: clamp01(slot.cy), l: slot.l, t: slot.t});
+      return {accepted: true, cx: clamp01(slot.cx), cy: clamp01(slot.cy), l: slot.l, t: slot.t};
+    };
 
     // 1) Bloqueio geométrico: nunca assumir slot sobre junta real de outra fila próxima
     const overlapsOtherReal = allRealJoints.some(
@@ -2230,6 +2313,9 @@ export function filtrarEParearDeteccoesComDiagnostico(
         screwSig,
       );
       if (!scan.found) {
+        if (slot.supportingStep) {
+          return acceptGeometry();
+        }
         rejectedAssumedSlots.push({
           cx: clamp01(slot.cx),
           cy: clamp01(slot.cy),
@@ -2252,6 +2338,9 @@ export function filtrarEParearDeteccoesComDiagnostico(
         );
 
       if (isDuplicateScrew) {
+        if (slot.supportingStep) {
+          return acceptGeometry();
+        }
         rejectedAssumedSlots.push({
           cx: scan.snapX,
           cy: scan.snapY,
@@ -2280,8 +2369,9 @@ export function filtrarEParearDeteccoesComDiagnostico(
       };
     }
 
-    acceptedAssumedAnchors.push({cx: clamp01(slot.cx), cy: clamp01(slot.cy), l: slot.l, t: slot.t});
-    return {accepted: true, cx: clamp01(slot.cx), cy: clamp01(slot.cy), l: slot.l, t: slot.t};
+    return slot.requiresScrew
+      ? {accepted: false, cx: slot.cx, cy: slot.cy, l: slot.l, t: slot.t}
+      : acceptGeometry();
   };
 
   const tableObjects: Detection[] = [];
@@ -2292,8 +2382,27 @@ export function filtrarEParearDeteccoesComDiagnostico(
   pairs.forEach(([rowL, rowR], pairIndex) => {
     const primaryRow = rowL.joints.length >= rowR.joints.length ? rowL : rowR;
     const secondaryRow = primaryRow === rowL ? rowR : rowL;
-    const retaL = construirRetaRobustaParaCentro(rowL);
-    const retaR = construirRetaRobustaParaCentro(rowR);
+    const secondaryFit = construirRetaRobustaParaCentro(secondaryRow);
+    const targetSpan = primaryRow.lMax - primaryRow.lMin;
+    const targetWidth = estimateNormalizedRowDistance(rowL, rowR, frame, pitch);
+    const reference = pairs.find(([left, right], index) => {
+      if (index === pairIndex) {
+        return false;
+      }
+      const denser = left.joints.length >= right.joints.length ? left : right;
+      const span = denser.lMax - denser.lMin;
+      const overlap = Math.min(primaryRow.lMax, denser.lMax) - Math.max(primaryRow.lMin, denser.lMin);
+      const width = estimateNormalizedRowDistance(left, right, frame, pitch);
+      return denser.joints.length >= Math.max(12, 1.35 * primaryRow.joints.length) &&
+        overlap >= 0.85 * Math.max(targetSpan, span) &&
+        width >= 0.8 * targetWidth && width <= 1.25 * targetWidth;
+    });
+    const referenceRow = reference?.reduce((denser, row) =>
+      denser.joints.length >= row.joints.length ? denser : row,
+    );
+    const referenceStep = referenceRow && criarEstimadorPassoPorAltura(
+      [referenceRow], pitch, cfg, predStepFloorBase,
+    );
 
     const rawSlots = alinharEPreverFaltantesNaFila(
       primaryRow,
@@ -2302,6 +2411,7 @@ export function filtrarEParearDeteccoesComDiagnostico(
       pitch,
       cfg,
       predStepFloorBase,
+      referenceStep,
     );
     const diagSlots: DiagnosticSlot[] = [];
 
@@ -2320,7 +2430,7 @@ export function filtrarEParearDeteccoesComDiagnostico(
         if (!checked.accepted) {
           continue;
         }
-        const pairStep = stepEstimatorGlobal(checked.l, checked.cy);
+        const pairStep = slot.supportingStep ?? stepEstimatorGlobal(checked.l, checked.cy);
         const samePairTolL = Math.max(0.005, pairStep * 0.55);
         const collidesInPair =
           primaryRow.joints.some(j => Math.abs(j.l - checked.l) < samePairTolL) ||
@@ -2345,8 +2455,22 @@ export function filtrarEParearDeteccoesComDiagnostico(
       }
 
       const anchor: GuideAnchor = {x: finalCx, y: finalCy};
-      const centerT = (retaL.evalAt(finalL) + retaR.evalAt(finalL)) / 2;
-      const center = unprojectPoint(finalL, centerT, frame);
+      // O centro acompanha as extremidades locais mesmo quando a pilha desvia da reta.
+      // Limita a procura a menos de meio passo para não usar a junta da mesa vizinha.
+      const tolerance = 0.45 * stepEstimatorGlobal(finalL, finalCy);
+      const opposite = secondaryRow.joints.reduce<ProjectedJoint | undefined>((nearest, joint) => {
+        const distance = Math.abs(joint.l - finalL);
+        return distance <= tolerance && (!nearest || distance < Math.abs(nearest.l - finalL))
+          ? joint : nearest;
+      }, undefined);
+      const endpoint = opposite
+        ? {x: opposite.cx, y: opposite.cy}
+        : unprojectPoint(finalL, secondaryFit.evalAt(finalL), frame);
+      // Se o outro lado ficou fora da foto, centraliza o número no trecho visível.
+      const center = {
+        x: (finalCx + clamp01(endpoint.x)) / 2,
+        y: (finalCy + clamp01(endpoint.y)) / 2,
+      };
       const det = makeCenteredObjectDetection(center, slot.det, [anchor], isAssumed);
 
       tableObjects.push(det);

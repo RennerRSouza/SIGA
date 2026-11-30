@@ -1,5 +1,5 @@
 /** Geometry in viewport pixels, with normalized image coordinates. */
-import type {BoundingBox} from '../../domain/entities/Detection';
+import type {BoundingBox, Detection} from '../../domain/entities/Detection';
 
 export interface Point { x: number; y: number }
 export interface Size { width: number; height: number }
@@ -9,6 +9,11 @@ export interface ImageTransform { scale: number; x: number; y: number }
 export const INITIAL_TRANSFORM: ImageTransform = {scale: 1, x: 0, y: 0};
 export const MIN_ZOOM = 1;
 export const MAX_ZOOM = 8;
+
+export function detectionMaskOnImage(detection: Detection, size: Size): ImageRect | null {
+  if (detection.maskBox === null) return null;
+  return boxOnImage(detection.maskBox ?? detection.box, size);
+}
 
 export function boxOnImage(box: BoundingBox, size: Size): ImageRect | null {
   if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) return null;

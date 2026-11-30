@@ -2,6 +2,7 @@ import ImageResizer from '@bam.tech/react-native-image-resizer';
 import { toByteArray } from 'base64-js';
 import jpeg from 'jpeg-js';
 import RNFS from 'react-native-fs';
+import type {LetterboxMeta} from './sahiInference';
 
 export interface DecodedRgbaImage {
   data: Uint8Array;
@@ -43,7 +44,7 @@ export async function preprocessImage(
   size: number,
   isNHWC: boolean,
   padValue = 0,
-): Promise<Float32Array> {
+): Promise<{tensor: Float32Array; meta: LetterboxMeta}> {
   const resized = await ImageResizer.createResizedImage(
     uri, size, size, 'JPEG', 100, 0, undefined, false, 
     { mode: 'contain', onlyScaleDown: false }
@@ -90,7 +91,7 @@ export async function preprocessImage(
       }
     }
     
-    return floatArray;
+    return {tensor: floatArray, meta: {scale: 1, offsetX, offsetY, resizedW: width, resizedH: height}};
   } finally {
     RNFS.unlink(resized.path).catch(() => undefined);
   }
