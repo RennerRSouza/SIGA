@@ -2,6 +2,13 @@
 
 {% block title %}Inventários | SIGA Web Admin{% endblock %}
 
+{% block extra_css %}
+<style>
+  .inventory-filters { width: 100%; max-width: 29rem; }
+  .inventory-date { width: 8.4rem; }
+</style>
+{% endblock %}
+
 {% block content %}
 <!-- Cabeçalho -->
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
@@ -23,8 +30,8 @@
 </div>
 
 <!-- Filtros de Status (Pills) e Busca Rápida -->
-<div class="row g-2 mb-4 align-items-center">
-  <div class="col-lg-8">
+<div class="row g-3 mb-4 align-items-center justify-content-between">
+  <div class="col-xl">
     <ul class="nav nav-pills bg-white p-2 rounded shadow-sm border mb-0">
       <li class="nav-item">
         <a class="nav-link py-1 px-3 {% if status_atual == 'TODOS' %}active{% endif %}" href="{% url 'inventario_list' %}">
@@ -53,24 +60,28 @@
       </li>
     </ul>
   </div>
-  <div class="col-lg-4">
-    <form method="get" class="row g-2">
+  <div class="col-xl-auto">
+    <form method="get" class="inventory-filters">
       <input type="hidden" name="status" value="{{ status_atual }}">
-      <div class="col-12">
-        <label for="inventario-busca" class="form-label">Operador, lote ou dispositivo</label>
-        <input id="inventario-busca" type="search" name="q" maxlength="100" value="{{ request.GET.q }}" class="form-control">
+      <div class="input-group input-group-sm mb-2">
+        <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+        <label for="inventario-busca" class="visually-hidden">Pesquisar inventários</label>
+        <input id="inventario-busca" type="search" name="q" maxlength="100"
+               value="{{ request.GET.q }}" placeholder="Operador, lote ou dispositivo" class="form-control">
       </div>
-      <div class="col-6">
-        <label for="inventario-inicio" class="form-label">De</label>
-        <input id="inventario-inicio" type="date" name="inicio" value="{{ request.GET.inicio }}" class="form-control">
-      </div>
-      <div class="col-6">
-        <label for="inventario-fim" class="form-label">Até</label>
-        <input id="inventario-fim" type="date" name="fim" value="{{ request.GET.fim }}" class="form-control">
-      </div>
-      <div class="col-12">
-        <button class="btn btn-outline-primary" type="submit">Filtrar</button>
-        <a class="btn btn-link" href="{% url 'inventario_list' %}">Limpar</a>
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <div class="d-flex align-items-center gap-1">
+          <label for="inventario-inicio" class="small mb-0">De</label>
+          <input id="inventario-inicio" type="date" name="inicio" value="{{ request.GET.inicio }}" class="form-control form-control-sm inventory-date">
+        </div>
+        <div class="d-flex align-items-center gap-1">
+          <label for="inventario-fim" class="small mb-0">Até</label>
+          <input id="inventario-fim" type="date" name="fim" value="{{ request.GET.fim }}" class="form-control form-control-sm inventory-date">
+        </div>
+        <div class="d-flex align-items-center gap-1">
+          <button class="btn btn-sm btn-outline-primary" type="submit">Filtrar</button>
+          <a class="btn btn-sm btn-link px-1" href="{% url 'inventario_list' %}">Limpar</a>
+        </div>
       </div>
     </form>
   </div>
