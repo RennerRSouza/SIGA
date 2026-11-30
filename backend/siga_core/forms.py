@@ -263,6 +263,8 @@ class SolicitacaoInteresseForm(forms.ModelForm):
             'data_fim_evento': forms.DateInput(attrs={'type': 'date'}),
             'localizacao': forms.TextInput(attrs={'placeholder': 'link do Google Maps e ponto de referência'}),
             'observacoes_cliente': forms.Textarea(attrs={'rows': 3, 'placeholder': 'Horário desejado de montagem, restrições de acesso ao local, etc.'}),
+            'aceita_atualizacoes_email': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
+            'aceita_atualizacoes_whatsapp': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         }
 
     def __init__(self, *args, empresa=None, **kwargs):

@@ -235,8 +235,14 @@
                   {{ form.observacoes_cliente }}
                   <fieldset class="mt-3">
                     <legend class="fs-6">Atualizações de entrega e retirada (opcional)</legend>
-                    <label class="d-block">{{ form.aceita_atualizacoes_email }} Receber por e-mail</label>
-                    <label class="d-block">{{ form.aceita_atualizacoes_whatsapp }} Receber por WhatsApp</label>
+                    <div class="form-check form-switch">
+                      {{ form.aceita_atualizacoes_email }}
+                      <label class="form-check-label" for="{{ form.aceita_atualizacoes_email.id_for_label }}">Receber por e-mail</label>
+                    </div>
+                    <div class="form-check form-switch">
+                      {{ form.aceita_atualizacoes_whatsapp }}
+                      <label class="form-check-label" for="{{ form.aceita_atualizacoes_whatsapp.id_for_label }}">Receber por WhatsApp</label>
+                    </div>
                   </fieldset>
                 </div>
 
