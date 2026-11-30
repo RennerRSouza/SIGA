@@ -287,6 +287,56 @@ class ItemSolicitacaoInteresse(models.Model):
         return f"{self.quantidade_solicitada}x {self.classe_ativo.nome_classe}"
 
 
+class TarefaCampo(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='tarefas_campo')
+    solicitacao = models.ForeignKey(
+        SolicitacaoInteresse,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tarefas_campo',
+    )
+    destinatario = models.ForeignKey(
+        Usuario,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tarefas_campo_recebidas',
+    )
+    criada_por = models.ForeignKey(
+        Usuario,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tarefas_campo_criadas',
+    )
+    aceita_por = models.ForeignKey(
+        Usuario,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tarefas_campo_aceitas',
+    )
+    titulo = models.CharField(max_length=150)
+    mensagem = models.TextField(blank=True)
+    criado_em = models.DateTimeField(auto_now_add=True)
+    aceita_em = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-criado_em']
+        indexes = [
+            models.Index(fields=['empresa', 'aceita_em'], name='tarefa_empresa_aceita_idx'),
+        ]
+
+    @property
+    def aberta(self):
+        return self.destinatario_id is None and self.aceita_em is None
+
+    def __str__(self):
+        return self.titulo
+
+
 # ==============================================================================
 # PILAR 2: MOTOR DE NOTIFICAÇÕES E NETWORKING INTERNO
 # ==============================================================================

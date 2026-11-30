@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from .models import (
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
     Funcionario, Terceirizado, TipoOperador,
-    ParametrosLocacao, SolicitacaoInteresse, NotificacaoInterna
+    ParametrosLocacao, SolicitacaoInteresse, NotificacaoInterna, TarefaCampo
 )
 
 # ==============================================================================
@@ -258,5 +258,36 @@ class NotificacaoInternaForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         if empresa:
             self.fields['destinatario'].queryset = Usuario.objects.filter(empresa=empresa, status_ativo=True)
+        for field in self.fields.values():
+            field.widget.attrs.setdefault('class', 'form-control')
+
+
+class TarefaCampoForm(forms.ModelForm):
+    class Meta:
+        model = TarefaCampo
+        fields = ['titulo', 'mensagem', 'destinatario', 'solicitacao']
+        labels = {
+            'titulo': 'Título da tarefa',
+            'mensagem': 'Instruções para a equipe de campo',
+            'destinatario': 'Responsável (vazio = disponível para a equipe)',
+            'solicitacao': 'Solicitação vinculada (opcional)',
+        }
+        widgets = {
+            'mensagem': forms.Textarea(attrs={'rows': 3}),
+        }
+
+    def __init__(self, *args, empresa=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields['destinatario'].required = False
+        self.fields['solicitacao'].required = False
+        if empresa:
+            self.fields['destinatario'].queryset = Usuario.objects.filter(
+                empresa=empresa,
+                status_ativo=True,
+                is_active=True,
+            ).order_by('first_name', 'username')
+            self.fields['solicitacao'].queryset = SolicitacaoInteresse.objects.filter(
+                empresa=empresa,
+            ).order_by('-criado_em')
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')

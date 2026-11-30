@@ -7,7 +7,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
-from django.db.models import Case, When, Value, IntegerField
+from django.db.models import Case, When, Value, IntegerField, Q
 from django.utils import timezone
 from django.urls import reverse_lazy, reverse
 from django.views import View
@@ -21,14 +21,15 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from .forms import (
     CadastroEmpresaForm, ClasseAtivoForm,
     RegraOperacionalForm, UsuarioCreateForm,
-    ParametrosLocacaoForm, SolicitacaoInteresseForm, NotificacaoInternaForm
+    ParametrosLocacaoForm, SolicitacaoInteresseForm, NotificacaoInternaForm,
+    TarefaCampoForm
 )
 from .models import (
     Inventario, ItemInventario, DispositivoMovel, LogAuditoria,
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
     Funcionario, Terceirizado, TipoOperador,
     ParametrosLocacao, SolicitacaoInteresse, ItemSolicitacaoInteresse,
-    NotificacaoInterna, HistoricoEvento
+    NotificacaoInterna, HistoricoEvento, TarefaCampo
 )
 from .serializers import InventarioSyncSerializer
 
@@ -295,6 +296,142 @@ class CatalogoAtivosAPIView(APIView):
 
         ativos = empresa.classes_ativos.all().values('id', 'nome_classe', 'codigo_yolo', 'categoria')
         return Response(list(ativos), status=status.HTTP_200_OK)
+
+
+def tarefa_mobile_payload(tarefa):
+    solicitacao = tarefa.solicitacao
+    dados_solicitacao = None
+    if solicitacao:
+        dados_solicitacao = {
+            'id': str(solicitacao.id),
+            'cliente': solicitacao.nome_solicitante,
+            'endereco': solicitacao.endereco_evento,
+            'cep': solicitacao.cep_evento,
+            'inicio': solicitacao.data_inicio_evento.isoformat(),
+            'fim': solicitacao.data_fim_evento.isoformat(),
+            'itens': [
+                f"{item.quantidade_solicitada}x {item.classe_ativo.nome_classe}"
+                for item in solicitacao.itens.all()
+            ],
+        }
+    return {
+        'id': str(tarefa.id),
+        'titulo': tarefa.titulo,
+        'mensagem': tarefa.mensagem,
+        'aberta': tarefa.aberta,
+        'aceita_em': tarefa.aceita_em.isoformat() if tarefa.aceita_em else None,
+        'solicitacao': dados_solicitacao,
+    }
+
+
+def validar_dispositivo_tarefa(request):
+    device_uuid = request.headers.get('X-Device-UUID')
+    if not device_uuid:
+        return None
+
+    dispositivo, _ = registrar_e_verificar_dispositivo(
+        request.user,
+        device_uuid,
+        request.headers.get('X-Device-Model', 'Desconhecido'),
+    )
+    if not dispositivo:
+        return Response(
+            {'detail': 'Não foi possível validar o dispositivo móvel.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
+        return Response(
+            {'detail': 'Dispositivo bloqueado pela administração.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
+        return Response(
+            {'detail': 'Dispositivo pendente de homologação pela administração.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+class TarefasMobileAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        empresa = getattr(request.user, 'empresa', None)
+        if not empresa:
+            return Response(
+                {'detail': 'Usuário não vinculado a uma Empresa.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        resposta_dispositivo = validar_dispositivo_tarefa(request)
+        if resposta_dispositivo:
+            return resposta_dispositivo
+
+        tarefas = (
+            TarefaCampo.objects.filter(empresa=empresa)
+            .filter(Q(destinatario__isnull=True) | Q(destinatario=request.user))
+            .filter(Q(aceita_por=request.user) | Q(aceita_em__isnull=True))
+            .select_related('solicitacao')
+            .prefetch_related('solicitacao__itens__classe_ativo')
+        )
+        return Response(
+            [tarefa_mobile_payload(tarefa) for tarefa in tarefas],
+            status=status.HTTP_200_OK,
+        )
+
+
+class AceitarTarefaMobileAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        empresa = getattr(request.user, 'empresa', None)
+        if not empresa:
+            return Response(
+                {'detail': 'Usuário não vinculado a uma Empresa.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        resposta_dispositivo = validar_dispositivo_tarefa(request)
+        if resposta_dispositivo:
+            return resposta_dispositivo
+
+        tarefa = (
+            TarefaCampo.objects.filter(empresa=empresa)
+            .filter(Q(destinatario__isnull=True) | Q(destinatario=request.user))
+            .filter(pk=pk)
+            .select_related('solicitacao')
+            .first()
+        )
+        if not tarefa:
+            return Response(
+                {'detail': 'Tarefa não encontrada.'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        aceita_em = timezone.now()
+        with transaction.atomic():
+            aceita = TarefaCampo.objects.filter(
+                pk=tarefa.pk,
+                aceita_em__isnull=True,
+                aceita_por__isnull=True,
+            ).update(aceita_por=request.user, aceita_em=aceita_em)
+            if not aceita:
+                return Response(
+                    {'detail': 'Outro operador já aceitou esta tarefa.'},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            HistoricoEvento.objects.create(
+                empresa=empresa,
+                tipo_origem=HistoricoEvento.TipoOrigem.APP_MOBILE,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO,
+                solicitacao_vinculada=tarefa.solicitacao,
+                autor=request.user,
+                acao='TAREFA_CAMPO_ACEITA',
+                payload={'tarefa_id': str(tarefa.id), 'titulo': tarefa.titulo},
+            )
+
+        return Response(
+            {'aceita_em': aceita_em.isoformat()},
+            status=status.HTTP_200_OK,
+        )
 
 
 # ==============================================================================
@@ -967,6 +1104,60 @@ class SolicitacaoTriagemUpdateView(LoginRequiredMixin, View):
 
             messages.success(request, f"Solicitação de '{solicitacao.nome_solicitante}' movida para {solicitacao.get_status_display()}.")
         return redirect('solicitacao_list')
+
+
+class TarefaCampoListView(LoginRequiredMixin, ListView):
+    model = TarefaCampo
+    template_name = 'tarefas/tarefa_list.html'
+    context_object_name = 'tarefas'
+
+    def get_queryset(self):
+        empresa = getattr(self.request.user, 'empresa', None)
+        if not empresa:
+            return TarefaCampo.objects.none()
+        return (
+            TarefaCampo.objects.filter(empresa=empresa)
+            .select_related('destinatario', 'criada_por', 'aceita_por', 'solicitacao')
+            .order_by('-criado_em')
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        empresa = getattr(self.request.user, 'empresa', None)
+        context['form'] = kwargs.get('form') or TarefaCampoForm(empresa=empresa)
+        return context
+
+    def post(self, request, *args, **kwargs):
+        empresa = getattr(request.user, 'empresa', None)
+        if not empresa:
+            messages.error(request, 'Usuário não vinculado a uma empresa.')
+            return redirect('tarefa_list')
+
+        form = TarefaCampoForm(request.POST, empresa=empresa)
+        if not form.is_valid():
+            self.object_list = self.get_queryset()
+            return self.render_to_response(self.get_context_data(form=form))
+
+        tarefa = form.save(commit=False)
+        tarefa.empresa = empresa
+        tarefa.criada_por = request.user
+        with transaction.atomic():
+            tarefa.save()
+            HistoricoEvento.objects.create(
+                empresa=empresa,
+                tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO,
+                solicitacao_vinculada=tarefa.solicitacao,
+                autor=request.user,
+                acao='TAREFA_CAMPO_CRIADA',
+                payload={
+                    'tarefa_id': str(tarefa.id),
+                    'titulo': tarefa.titulo,
+                    'destinatario_id': str(tarefa.destinatario_id) if tarefa.destinatario_id else None,
+                },
+            )
+        messages.success(request, 'Tarefa de campo criada.')
+        return redirect('tarefa_list')
 
 
 # ==============================================================================

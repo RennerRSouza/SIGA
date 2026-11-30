@@ -13,6 +13,8 @@ from siga_core.views import (
     LoginMobileAPIView,
     SincronizacaoAPIView,
     CatalogoAtivosAPIView,
+    TarefasMobileAPIView,
+    AceitarTarefaMobileAPIView,
 
     # Auth & Dashboard
     SigaLoginView,
@@ -44,6 +46,7 @@ from siga_core.views import (
     PortalVitrinePublicaView,
     SolicitacaoListView,
     SolicitacaoTriagemUpdateView,
+    TarefaCampoListView,
     CentralNotificacoesView,
     WhatsAppWebhookAPIView,
 )
@@ -73,6 +76,7 @@ urlpatterns = [
     # 6. Dispositivos Móveis Homologados (UC05)
     path('dispositivos/', DispositivoListView.as_view(), name='dispositivo_list'),
     path('dispositivos/<uuid:pk>/status/', DispositivoToggleStatusView.as_view(), name='dispositivo_status'),
+    path('tarefas/', TarefaCampoListView.as_view(), name='tarefa_list'),
 
     # 7. Autenticação e Onboarding Web
     path('login/', SigaLoginView.as_view(), name='login'),
@@ -89,6 +93,8 @@ urlpatterns = [
     path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
     path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
     path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
+    path('api/tarefas/', TarefasMobileAPIView.as_view(), name='api_tarefas'),
+    path('api/tarefas/<uuid:pk>/aceitar/', AceitarTarefaMobileAPIView.as_view(), name='api_tarefa_aceitar'),
 
     # 11. Pilares Extras: Vitrine Pública RFQ, Triagem, Notificações & Webhook WhatsApp
     path('portal/<slug:subdominio>/', PortalVitrinePublicaView.as_view(), name='portal_vitrine'),
