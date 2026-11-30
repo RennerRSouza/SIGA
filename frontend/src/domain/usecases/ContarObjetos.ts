@@ -1,12 +1,20 @@
-import { decodeImageRgbaForSahi } from '../../core/ai/imagePreprocess';
-import { getDemoAnalysisOptions } from '../../core/ai/demoAnalysisConfig';
-import { ImageRgbaBuffer } from '../../core/ai/screwScanner';
+import {Detection} from '../entities/Detection';
+import {ObjectDetector} from '../repositories/ObjectDetector';
+import {decodeImageRgbaForSahi} from '../../core/ai/imagePreprocess';
+import {ImageRgbaBuffer} from '../../core/ai/screwScanner';
 import {
   OrientationFrame,
+  TableRowFilterDiagnostics,
   filtrarEParearDeteccoesComDiagnostico,
 } from '../../core/ai/tableRowFilter';
-import { Detection } from '../entities/Detection';
-import { ObjectDetector } from '../repositories/ObjectDetector';
+import {
+  AnalysisMethod,
+  DevAnalysisOptions,
+  ModelKey,
+  SahiMode,
+  getDevAnalysisOptions,
+  mergeDevAnalysisOptions,
+} from '../../core/ai/devLabConfig';
 
 // Classes mantidas no contrato JSON/validador e no modelo TFLite, porém ocultas na marcação/contagem em tela.
 const CLASSES_OCULTAS_NA_TELA = new Set(['brown-fold-table']);
@@ -16,9 +24,16 @@ export interface ResultadoContagem {
   porClasse: Record<string, number>;
   total: number;
   duracaoMs: number;
+  rawDetections?: Detection[];
+  diagnostics?: TableRowFilterDiagnostics;
   frame?: OrientationFrame;
-  usedSahi2x2?: boolean;
   assumedNoAiCount?: number;
+  modelKey?: ModelKey;
+  method?: AnalysisMethod;
+  sahiMode?: SahiMode;
+  inferenceMs?: number;
+  postprocessMs?: number;
+  tileCount?: number;
 }
 
 export class ContarObjetos {
@@ -27,28 +42,43 @@ export class ContarObjetos {
   async execute(
     imageUri: string,
     cameraPitch?: number | null,
-    options?: { useSahi2x2?: boolean },
+    analysisOptions?: Partial<DevAnalysisOptions>,
   ): Promise<ResultadoContagem> {
-    const useSahi2x2 = options?.useSahi2x2 ?? getDemoAnalysisOptions().useSahi2x2;
+    const opts = mergeDevAnalysisOptions(getDevAnalysisOptions(), analysisOptions);
     const inicio = Date.now();
-    const rawDetections = await this.detector.detect(imageUri, { useSahi2x2 });
+    const rawDetections = await this.detector.detect(imageUri, opts);
+    const inferenceMs = Date.now() - inicio;
+
     const detectionsVisiveis = rawDetections.filter(
       d => !CLASSES_OCULTAS_NA_TELA.has(d.label.toLowerCase()),
     );
 
-    let imageRgba: ImageRgbaBuffer | undefined;
-    try {
-      imageRgba = await decodeImageRgbaForSahi(imageUri, 512);
-    } catch {
-      imageRgba = undefined;
-    }
+    const postInicio = Date.now();
+    let detections: Detection[];
+    let diagnostics: TableRowFilterDiagnostics | undefined;
+    let assumedNoAiCount = 0;
 
-    const res = filtrarEParearDeteccoesComDiagnostico(detectionsVisiveis, {
-      cameraPitch,
-      imageRgba,
-      enableScrewVerification: Boolean(imageRgba),
-    });
-    const detections = res.detections;
+    if (opts.enableRowFilter) {
+      let imageRgba: ImageRgbaBuffer | undefined;
+      if (opts.enableScrewVerification) {
+        try {
+          imageRgba = await decodeImageRgbaForSahi(imageUri, 512);
+        } catch {
+          imageRgba = undefined;
+        }
+      }
+      const res = filtrarEParearDeteccoesComDiagnostico(detectionsVisiveis, {
+        cameraPitch,
+        imageRgba,
+        enableScrewVerification: opts.enableScrewVerification,
+      });
+      detections = res.detections;
+      diagnostics = res.diagnostics;
+      assumedNoAiCount = res.diagnostics.counts.assumedNoAiTables;
+    } else {
+      detections = detectionsVisiveis;
+    }
+    const postprocessMs = Date.now() - postInicio;
 
     const porClasse: Record<string, number> = {};
     for (const d of detections) {
@@ -56,15 +86,28 @@ export class ContarObjetos {
     }
 
     const totalAjustado = Object.values(porClasse).reduce((acc, count) => acc + count, 0);
+    const sahiTileCount =
+      opts.sahi.mode === 'top3x2' ? 8 : opts.sahi.gridRows * opts.sahi.gridCols;
+    const tileCount =
+      opts.method === 'sahi'
+        ? sahiTileCount + (opts.sahi.includeFullImage ? 1 : 0)
+        : 1;
 
     return {
       detections,
       porClasse,
       total: totalAjustado,
       duracaoMs: Date.now() - inicio,
-      frame: res.diagnostics.frame,
-      usedSahi2x2: useSahi2x2,
-      assumedNoAiCount: res.diagnostics.counts.assumedNoAiTables,
+      rawDetections: detectionsVisiveis,
+      diagnostics,
+      frame: diagnostics?.frame,
+      assumedNoAiCount,
+      modelKey: opts.modelKey,
+      method: opts.method,
+      sahiMode: opts.method === 'sahi' ? opts.sahi.mode : undefined,
+      inferenceMs,
+      postprocessMs,
+      tileCount,
     };
   }
 }

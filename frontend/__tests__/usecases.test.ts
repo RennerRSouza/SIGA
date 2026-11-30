@@ -47,6 +47,25 @@ describe('ContarObjetos', () => {
     });
     expect(r.total).toBe(3);
   });
+
+  it('retorna tempos separados de inferência, pós-processamento e total', async () => {
+    const now = jest.spyOn(Date, 'now')
+      .mockReturnValueOnce(100)
+      .mockReturnValueOnce(110)
+      .mockReturnValueOnce(110)
+      .mockReturnValueOnce(125)
+      .mockReturnValueOnce(140);
+    try {
+      const uc = new ContarObjetos({detect: async () => []});
+      const resultado = await uc.execute('file://x.jpg', undefined, {enableRowFilter: false});
+
+      expect(resultado.inferenceMs).toBe(10);
+      expect(resultado.postprocessMs).toBe(15);
+      expect(resultado.duracaoMs).toBe(40);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe('SalvarContagem', () => {

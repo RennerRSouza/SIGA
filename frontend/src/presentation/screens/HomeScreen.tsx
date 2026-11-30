@@ -8,14 +8,12 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {useCameraPermission} from 'react-native-vision-camera';
 import Geolocation from '@react-native-community/geolocation';
-import {useDemoAnalysisOptions} from '../../core/ai/demoAnalysisConfig';
 import {container} from '../../core/di/container';
 import {pickImage} from '../../core/gallery/pickImage';
 import {
@@ -39,7 +37,6 @@ export function HomeScreen({navigation}: Props) {
   const [conectado, setConectado] = useState<boolean | null>(null);
   const [statusDispositivo, setStatusDispositivo] = useState<string | undefined>();
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
-  const [demoOptions, updateDemoOptions] = useDemoAnalysisOptions();
 
   const atualizarRegra = useCallback(async () => {
     try {
@@ -93,10 +90,7 @@ export function HomeScreen({navigation}: Props) {
     try {
       const uri = await pickImage();
       if (uri) {
-        navigation.navigate('Resultado', {
-          imageUri: uri,
-          useSahi2x2: demoOptions.useSahi2x2,
-        });
+        navigation.navigate('Resultado', {imageUri: uri});
       }
     } catch (error) {
       console.error('Erro ao abrir galeria:', error);
@@ -123,8 +117,8 @@ export function HomeScreen({navigation}: Props) {
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.header}>
           <View>
-            <Text style={styles.greeting}>SIGA Mobile</Text>
-            <Text style={styles.subtitle}>Gestão de Ativos Inteligente</Text>
+            <Text style={styles.greeting}>SIGA</Text>
+            <Text style={styles.subtitle}>Gestão inteligente de ativos</Text>
           </View>
           <TouchableOpacity
             style={styles.configButton}
@@ -162,39 +156,22 @@ export function HomeScreen({navigation}: Props) {
           </TouchableOpacity>
         </View>
 
-        <View style={styles.sahiCard}>
-          <View style={styles.sahiTextCol}>
-            <Text style={styles.sahiTitle}>Análise detalhada (SAHI 2×2)</Text>
-            <Text style={styles.sahiSub}>
-              Maior precisão em pilhas distantes • Desative para análise rápida
-            </Text>
-          </View>
-          <Switch
-            value={demoOptions.useSahi2x2}
-            onValueChange={val => updateDemoOptions({useSahi2x2: val})}
-            accessibilityLabel="Análise detalhada SAHI 2x2"
-          />
-        </View>
-
         <View
           style={[
             styles.ruleCard,
             !estaDentroHorarioPermitido(regra) && styles.ruleCardWarn,
           ]}>
           <View style={styles.ruleHeader}>
-            <Text style={styles.ruleTitle}>
-              Regra Operacional (v{regra.versao})
-            </Text>
-            <Text style={styles.ruleBadge}>
-              {regra.tipoOperadorAlvo}
-            </Text>
+            <Text style={styles.ruleTitle}>Regra Operacional (v{regra.versao})</Text>
+            <Text style={styles.ruleBadge}>{regra.tipoOperadorAlvo}</Text>
           </View>
           <Text style={styles.ruleMeta}>
             Auditoria: {regra.toleranciaErroIaPct}% • Edição máx.: {regra.limiteEdicaoManualPct}%
             {regra.bloquearExcessoEdicao ? ' (Trava ativa)' : ''}
           </Text>
           <Text style={styles.ruleMeta}>
-            Justificativa: {regra.exigeJustificativa ? 'Obrigatória acima da margem' : 'Opcional'} • Horário: {formatarJanelaHorario(regra)}
+            Justificativa: {regra.exigeJustificativa ? 'Obrigatória acima da margem' : 'Opcional'} • Horário:{' '}
+            {formatarJanelaHorario(regra)}
           </Text>
           {!estaDentroHorarioPermitido(regra) && (
             <Text style={styles.ruleWarnText}>
@@ -215,7 +192,6 @@ export function HomeScreen({navigation}: Props) {
         ) : (
           contagensRecentes.map(item => {
             const dataFormatada = new Date(item.criadoEm).toLocaleString();
-
             const local = item.endereco
               ? item.endereco
               : item.latitude && item.longitude
@@ -281,7 +257,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   greeting: {fontSize: 24, fontWeight: 'bold', color: '#1A1A1A'},
-  subtitle: {fontSize: 14, color: '#666', marginTop: 4},
+  subtitle: {fontSize: 13, color: '#64748B', marginTop: 4},
   configButton: {alignItems: 'center'},
   avatarContainer: {
     width: 48,
@@ -341,23 +317,7 @@ const styles = StyleSheet.create({
   },
   sectionTitleNoMargin: {fontSize: 18, fontWeight: '600', color: '#1A1A1A'},
   emptyText: {color: '#999', fontSize: 14, fontStyle: 'italic', textAlign: 'center', marginTop: 16},
-  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14},
-  sahiCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    gap: 12,
-  },
-  sahiTextCol: {flex: 1},
-  sahiTitle: {fontSize: 13, fontWeight: '700', color: '#0F172A'},
-  sahiSub: {fontSize: 11, color: '#64748B', marginTop: 2},
+  actionRow: {flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16},
   actionCard: {
     flex: 1,
     backgroundColor: '#FFFFFF',

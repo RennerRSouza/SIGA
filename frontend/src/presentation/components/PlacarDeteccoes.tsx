@@ -6,6 +6,8 @@ type ContagemResultado = {
   porClasse: Record<string, number>;
   total: number;
   duracaoMs: number;
+  inferenceMs?: number;
+  postprocessMs?: number;
 };
 
 interface PlacarProps {
@@ -33,7 +35,10 @@ export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado }) => {
         <Text style={styles.textoTotal}>{resultado.total}</Text>
       </View>
       
-      <Text style={styles.textoTempo}>Latência: {resultado.duracaoMs.toFixed(1)} ms</Text>
+      <Text style={styles.textoTempo}>
+        IA: {(resultado.inferenceMs ?? resultado.duracaoMs).toFixed(1)} ms · Pós-processamento:{' '}
+        {(resultado.postprocessMs ?? 0).toFixed(1)} ms · Total: {resultado.duracaoMs.toFixed(1)} ms
+      </Text>
     </View>
   );
 };

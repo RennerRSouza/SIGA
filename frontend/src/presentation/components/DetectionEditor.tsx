@@ -34,7 +34,14 @@ function usePhotoSize(uri: string) {
   return {size, error};
 }
 
-export function DetectionPreview({uri, detections, cameraPitch, frame, layoutMode = 'zigzag', onOpen}: PhotoProps & {onOpen: () => void}) {
+export function DetectionPreview({
+  uri,
+  detections,
+  cameraPitch,
+  frame,
+  layoutMode = 'zigzag',
+  onOpen,
+}: PhotoProps & {onOpen: () => void}) {
   const {size} = usePhotoSize(uri);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
   const rect = size ? containImage(viewport, size) : null;
@@ -52,7 +59,17 @@ function ToolButton({glyph, label, active = false, disabled = false, onPress}: {
   </Pressable>;
 }
 
-export function DetectionEditor({uri, detections, aiDetections, cameraPitch, frame, layoutMode = 'zigzag', classes, onCancel, onSave}: EditorProps) {
+export function DetectionEditor({
+  uri,
+  detections,
+  aiDetections,
+  cameraPitch,
+  frame,
+  layoutMode = 'zigzag',
+  classes,
+  onCancel,
+  onSave,
+}: EditorProps) {
   const [history, dispatch] = useReducer(editorReducer, detections, createEditorHistory);
   const [tool, setTool] = useState<EditorTool>('navigate');
   const [selected, setSelected] = useState<EditorClass | null>(null);

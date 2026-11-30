@@ -1,6 +1,15 @@
 import {useCallback, useEffect, useState} from 'react';
+import {
+  DevAnalysisOptions,
+  getDevAnalysisOptions,
+} from '../../core/ai/devLabConfig';
 import {container} from '../../core/di/container';
-import {countByClass, maxDivergence, totalOf} from '../../core/utils/detectionEditorState';
+import {
+  countByClass,
+  maxDivergence,
+  totalOf,
+} from '../../core/utils/detectionEditorState';
+import {criarMarcadorManual} from '../../core/utils/marcadores';
 import {
   DEFAULT_REGRA_OPERACIONAL,
   RegraOperacionalLocal,
@@ -16,17 +25,14 @@ type State =
   | {status: 'done'; resultado: ResultadoContagem}
   | {status: 'error'; message: string};
 
-export function useContagemFlow(
-  imageUri: string,
-  cameraPitch?: number | null,
-  useSahi2x2?: boolean,
-) {
+export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
   const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
-  // Marcadores editáveis na tela (começam com o que o YOLO detectou)
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [runNonce, setRunNonce] = useState(0);
+  const [runOptions, setRunOptions] = useState<DevAnalysisOptions>(() => getDevAnalysisOptions());
 
   useEffect(() => {
     let ativo = true;
@@ -52,15 +58,11 @@ export function useContagemFlow(
   }, []);
 
   useEffect(() => {
-    let cancelled = false; // evita setState após desmontar
+    let cancelled = false;
     setState({status: 'processing'});
     setDetections([]);
     container.contarObjetos
-      .execute(
-        imageUri,
-        cameraPitch,
-        useSahi2x2 === undefined ? undefined : {useSahi2x2},
-      )
+      .execute(imageUri, cameraPitch, runOptions)
       .then(resultado => {
         if (cancelled) {
           return;
@@ -72,14 +74,34 @@ export function useContagemFlow(
     return () => {
       cancelled = true;
     };
-  }, [imageUri, cameraPitch, useSahi2x2]);
+  }, [imageUri, cameraPitch, runNonce, runOptions]);
+
+  const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
+    setJustificativa('');
+    setRunOptions(overrideOptions ?? getDevAnalysisOptions());
+    setRunNonce(n => n + 1);
+  }, []);
 
   const aplicarDeteccoes = useCallback((next: Detection[]) => setDetections([...next]), []);
+
+  const adicionarMarcador = useCallback((x: number, y: number) => {
+    setDetections(prev => [...prev, criarMarcadorManual(x, y)]);
+  }, []);
+
+  const removerMarcador = useCallback((index: number) => {
+    setDetections(prev => prev.filter((_, i) => i !== index));
+  }, []);
+
   const porClasseConfirmada = countByClass(detections);
   const confirmado = totalOf(porClasseConfirmada);
-  const divergenciaPercentual = maxDivergence(state.status === 'done' ? state.resultado.porClasse : {}, porClasseConfirmada);
-  const exigeJustificativa = regra.exigeJustificativa && divergenciaPercentual > regra.toleranciaErroIaPct;
-  const excedeLimiteManual = regra.bloquearExcessoEdicao && divergenciaPercentual > regra.limiteEdicaoManualPct;
+  const divergenciaPercentual = maxDivergence(
+    state.status === 'done' ? state.resultado.porClasse : {},
+    porClasseConfirmada,
+  );
+  const exigeJustificativa =
+    regra.exigeJustificativa && divergenciaPercentual > regra.toleranciaErroIaPct;
+  const excedeLimiteManual =
+    regra.bloquearExcessoEdicao && divergenciaPercentual > regra.limiteEdicaoManualPct;
   const foraDoHorario = !estaDentroHorarioPermitido(regra);
 
   const salvar = useCallback(async (pitchCaptura?: number | null, cameraRoll?: number | null, latitude?: number | null,
@@ -150,5 +172,8 @@ export function useContagemFlow(
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
+    adicionarMarcador,
+    removerMarcador,
+    reanalisar,
   };
 }

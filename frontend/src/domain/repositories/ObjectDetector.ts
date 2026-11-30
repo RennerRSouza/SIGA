@@ -1,9 +1,6 @@
 import { Detection } from '../entities/Detection';
-
-export interface DetectOptions {
-  useSahi2x2?: boolean;
-}
+import type { DevAnalysisOptions } from '../../core/ai/devLabConfig';
 
 export interface ObjectDetector {
-  detect(imageUri: string, options?: DetectOptions): Promise<Detection[]>;
+  detect(imageUri: string, options?: Partial<DevAnalysisOptions>): Promise<Detection[]>;
 }

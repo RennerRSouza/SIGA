@@ -1,5 +1,5 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React from 'react';
+import React, {useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -10,11 +10,15 @@ import {
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { MODEL_CATALOG, useDevAnalysisOptions } from '../../core/ai/devLabConfig';
+import { CLASS_NAMES } from '../../core/ai/modelConfig';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
-import { estaDentroHorarioPermitido, formatarJanelaHorario } from '../../data/datasources/AppConfigDataSource';
+import {
+  estaDentroHorarioPermitido,
+  formatarJanelaHorario,
+} from '../../data/datasources/AppConfigDataSource';
 import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
-import { CLASS_NAMES } from '../../core/ai/modelConfig';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
@@ -23,8 +27,10 @@ import { RootStackParamList } from '../navigation/types';
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
-  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, useSahi2x2, tarefa } = route.params;
-  const [editorOpen, setEditorOpen] = React.useState(false);
+  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
+  const [devOptions] = useDevAnalysisOptions();
+  const [editorOpen, setEditorOpen] = useState(false);
+
   const {
     state,
     confirmado,
@@ -40,7 +46,7 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch, useSahi2x2);
+  } = useContagemFlow(imageUri, cameraPitch);
 
   const onSalvar = async () => {
     if (!estaDentroHorarioPermitido(regra)) {
@@ -108,27 +114,53 @@ export function ResultScreen({ route, navigation }: Props) {
 
   const { resultado } = state;
   const houveAlteracao = divergenciaPercentual > 0;
-  // Junções existentes podem ser removidas, mas são geradas pelo pareamento da IA.
-  const classesEditor = CLASS_NAMES.map((label, classId) => ({label, classId})).filter(c =>
-    c.label !== 'table_joint',
+  const classesEditor = CLASS_NAMES.map((label, classId) => ({label, classId})).filter(
+    c => c.label !== 'table_joint',
   );
+  const methodActive = resultado.method ?? devOptions.method;
+  const modeLabel =
+    methodActive === 'sahi'
+      ? `SAHI ${(resultado.sahiMode ?? devOptions.sahi.mode).toUpperCase()}`
+      : 'Padrão';
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
       <ScrollView contentContainerStyle={styles.content}>
-        
-        {/* Contêiner da Imagem + Caixas + Placar */}
         {tarefa && <Text style={styles.muted}>{tarefa.etapa} · {tarefa.titulo}</Text>}
+
+        <Text style={styles.muted}>
+          {MODEL_CATALOG[resultado.modelKey ?? devOptions.modelKey].shortLabel} · {modeLabel}
+        </Text>
         <View style={styles.imageWrapper}>
-          <DetectionPreview uri={imageUri} detections={detections} cameraPitch={cameraPitch} frame={resultado.frame} onOpen={() => setEditorOpen(true)} />
+          <DetectionPreview
+            uri={imageUri}
+            detections={detections}
+            cameraPitch={cameraPitch}
+            frame={resultado.frame}
+            layoutMode={devOptions.markerLayoutMode}
+            onOpen={() => setEditorOpen(true)}
+          />
         </View>
         <Text style={styles.muted}>
           Toque na imagem para revisar as detecções.
         </Text>
-        {editorOpen && <DetectionEditor uri={imageUri} detections={detections} aiDetections={resultado.detections} cameraPitch={cameraPitch} frame={resultado.frame} classes={classesEditor}
-          onCancel={() => setEditorOpen(false)} onSave={next => {aplicarDeteccoes(next); setEditorOpen(false);}} />}
+        {editorOpen && (
+          <DetectionEditor
+            uri={imageUri}
+            detections={detections}
+            aiDetections={resultado.detections}
+            cameraPitch={cameraPitch}
+            frame={resultado.frame}
+            layoutMode={devOptions.markerLayoutMode}
+            classes={classesEditor}
+            onCancel={() => setEditorOpen(false)}
+            onSave={next => {
+              aplicarDeteccoes(next);
+              setEditorOpen(false);
+            }}
+          />
+        )}
 
-        {/* Bloco de Horário Operacional */}
         {foraDoHorario && (
           <View style={[styles.cardAlerta, styles.bordaPerigo]}>
             <Text style={[styles.tituloAlerta, { color: theme.colors.danger }]}>
@@ -140,7 +172,6 @@ export function ResultScreen({ route, navigation }: Props) {
           </View>
         )}
 
-        {/* Bloco de Divergência e Justificativa */}
         {houveAlteracao && (
           <View
             style={[
@@ -150,7 +181,12 @@ export function ResultScreen({ route, navigation }: Props) {
             <Text
               style={[
                 styles.tituloAlerta,
-                { color: exigeJustificativa || excedeLimiteManual ? theme.colors.danger : theme.colors.text },
+                {
+                  color:
+                    exigeJustificativa || excedeLimiteManual
+                      ? theme.colors.danger
+                      : theme.colors.text,
+                },
               ]}>
               Maior ajuste por classe: {divergenciaPercentual.toFixed(1)}%
               {excedeLimiteManual
@@ -186,8 +222,16 @@ export function ResultScreen({ route, navigation }: Props) {
           onPress={onSalvar}
           disabled={saving}
         />
-        <PlacarDeteccoes resultado={{...resultado, total: confirmado, porClasse: {...Object.fromEntries(Object.keys(resultado.porClasse).map(label => [label, 0])), ...porClasseConfirmada}}} />
-        
+        <PlacarDeteccoes
+          resultado={{
+            ...resultado,
+            total: confirmado,
+            porClasse: {
+              ...Object.fromEntries(Object.keys(resultado.porClasse).map(label => [label, 0])),
+              ...porClasseConfirmada,
+            },
+          }}
+        />
       </ScrollView>
     </GestureHandlerRootView>
   );
@@ -196,7 +240,13 @@ export function ResultScreen({ route, navigation }: Props) {
 const styles = StyleSheet.create({
   containerFlex: { flex: 1 },
   content: { padding: theme.spacing.md, gap: theme.spacing.md, paddingBottom: 40 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: theme.spacing.md, padding: theme.spacing.lg },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: theme.spacing.md,
+    padding: theme.spacing.lg,
+  },
   imageWrapper: {
     position: 'relative',
     width: '100%',
@@ -204,7 +254,6 @@ const styles = StyleSheet.create({
   },
   muted: { color: theme.colors.muted, fontSize: 14 },
   error: { color: theme.colors.danger, textAlign: 'center' },
-
   cardAlerta: {
     backgroundColor: theme.colors.surface,
     padding: theme.spacing.md,
