@@ -1,0 +1,123 @@
+import {fromByteArray, toByteArray} from 'base64-js';
+import jpeg from 'jpeg-js';
+import RNFS from 'react-native-fs';
+import {preprocessImage} from '../src/core/ai/imagePreprocess';
+import {remapTileDetectionsToFullImage} from '../src/core/ai/sahiInference';
+import {DjangoSyncDataSource} from '../src/data/datasources/DjangoSyncDataSource';
+import type {SqliteContagemDataSource} from '../src/data/datasources/SqliteContagemDataSource';
+import type {ContagemRow} from '../src/data/models/ContagemDto';
+import {ContagemRepositoryImpl} from '../src/data/repositories/ContagemRepositoryImpl';
+import type {Contagem} from '../src/domain/entities/Contagem';
+
+const response = (status: number, body: unknown) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  text: async () => JSON.stringify(body),
+});
+
+const mockFetch = jest.fn();
+const fetchOriginal = globalThis.fetch;
+beforeEach(() => {
+  globalThis.fetch = mockFetch;
+  mockFetch.mockReset();
+});
+afterEach(() => { globalThis.fetch = fetchOriginal; });
+
+it('consulta abertas e atribuídas, autentica o aceite e diferencia conflito', async () => {
+  const api = new DjangoSyncDataSource();
+  const abertasEAtribuidas = [
+    {id: 'aberta', aberta: true, aceita_em: null, solicitacao: null},
+    {id: 'atribuida', aberta: false, aceita_em: null, solicitacao: {id: 'pedido'}},
+  ];
+  mockFetch.mockResolvedValueOnce(response(200, abertasEAtribuidas))
+    .mockResolvedValueOnce(response(200, {id: 'atribuida', aceita_em: '2026-11-30'}))
+    .mockResolvedValueOnce(response(409, {detail: 'Tarefa já aceita.'}));
+
+  expect(await api.listarTarefas()).toEqual(abertasEAtribuidas);
+  expect(await api.aceitarTarefa('atribuida')).toEqual({aceitaEm: '2026-11-30'});
+  expect(await api.aceitarTarefa('aberta')).toBe('conflito');
+  expect(mockFetch.mock.calls.map(([url, options]) => [new URL(url).pathname, options.method])).toEqual([
+    ['/api/tarefas/', 'GET'],
+    ['/api/tarefas/atribuida/aceitar/', 'POST'],
+    ['/api/tarefas/aberta/aceitar/', 'POST'],
+  ]);
+  const headers = mockFetch.mock.calls[0][1].headers;
+  expect(headers).toEqual(expect.objectContaining({
+    Authorization: expect.stringMatching(/^Basic /),
+    'X-Device-UUID': 'ANDROID-LOCAL-01',
+    'X-Device-Model': expect.any(String),
+  }));
+  expect(mockFetch.mock.calls[2][1].headers).toEqual(headers);
+});
+
+it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marcada, preservando o contexto local', async etapa => {
+  const width = etapa === 'Entrega' ? 160 : 80;
+  const height = etapa === 'Entrega' ? 80 : 160;
+  const foto = jpeg.encode({width, height, data: new Uint8Array(width * height * 4).fill(255)}, 90);
+  (RNFS.readFile as jest.Mock).mockResolvedValue(fromByteArray(foto.data));
+  const api = new DjangoSyncDataSource();
+  const insert = jest.fn<Promise<void>, [ContagemRow]>().mockResolvedValue(undefined);
+  const ds = {
+    insert,
+    selectPendentes: jest.fn(async () => JSON.parse(JSON.stringify([insert.mock.calls[0][0]]))),
+    marcarSincronizado: jest.fn().mockResolvedValue(undefined),
+  } as unknown as SqliteContagemDataSource;
+  const persistir = async () => 'file:///persistida.jpg';
+  const repo = new ContagemRepositoryImpl(ds, persistir, api);
+  const remark = {x: 0.25, y: 0.375, width: 0.5, height: 0.25};
+  const tarefa = {tarefaId: 'tarefa', pedidoId: 'pedido', titulo: 'Evento', etapa};
+  const contagem: Contagem = {
+    id: '550e8400-e29b-41d4-a716-446655440000',
+    imageUri: 'file:///temporaria.jpg',
+    totalDetectado: 1,
+    totalConfirmado: 1,
+    porClasse: {Gradil: 1},
+    modeloVersao: 'teste',
+    criadoEm: 1700000000000,
+    sincronizado: false,
+    evidencia: {tarefa, marcacoes: [{box: {x: 0, y: 0, width: 0.1, height: 0.1}, maskBox: remark}]},
+  };
+  mockFetch.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(response(201, {}));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await repo.salvar(contagem);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(ds.marcarSincronizado).not.toHaveBeenCalled();
+  expect(JSON.parse(insert.mock.calls[0][0].evidencia ?? '')).toEqual(contagem.evidencia);
+
+  // Reabre o repositório e lê apenas a linha persistida.
+  expect(await new ContagemRepositoryImpl(ds, persistir, api).sincronizarPendentes()).toEqual({
+    enviados: 1, falhas: 0, ultimoErro: undefined,
+  });
+  expect(ds.marcarSincronizado).toHaveBeenCalledWith(contagem.id);
+  const body = JSON.parse(mockFetch.mock.calls[1][1].body);
+  expect(body).toEqual(JSON.parse(mockFetch.mock.calls[0][1].body));
+  expect(Object.keys(body).sort()).toEqual(['data_hora_fim', 'data_hora_inicio', 'id', 'itens', 'lat_long']);
+  expect(body.itens[0].qtd_confirmada_humano).toBe(1);
+  const decoded = jpeg.decode(toByteArray(body.itens[0].foto_base64), {useTArray: true});
+  expect([decoded.width, decoded.height]).toEqual([width, height]);
+  const pixelR = (x: number, y: number) => decoded.data[(y * width + x) * 4];
+  expect(pixelR(width / 2, height * 0.375)).toBeLessThan(200);
+  expect(pixelR(width / 2, height / 2)).toBeGreaterThan(230);
+});
+
+it.each([[160, 80], [80, 160]])('remove as margens do tensor Standard em foto %ix%i', async (width, height) => {
+  const foto = jpeg.encode({width, height, data: new Uint8Array(width * height * 4).fill(255)}, 90);
+  (RNFS.readFile as jest.Mock).mockResolvedValue(fromByteArray(foto.data));
+  const size = 160;
+  const {meta} = await preprocessImage('file:///foto.jpg', size, true);
+  const box = {
+    x: (meta.offsetX + width / 4) / size,
+    y: (meta.offsetY + height / 4) / size,
+    width: width / 2 / size,
+    height: height / 2 / size,
+  };
+  const [det] = remapTileDetectionsToFullImage(
+    [{box, label: 'Gradil', score: 1, classId: 0}],
+    {index: -1, row: -1, col: -1, x: 0, y: 0, width, height},
+    meta, width, height, size,
+  );
+  expect(det.box).toEqual({x: 0.25, y: 0.25, width: 0.5, height: 0.5});
+});

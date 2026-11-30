@@ -1,6 +1,7 @@
 /* eslint-disable no-bitwise */
 import ImageResizer from '@bam.tech/react-native-image-resizer';
 import RNFS from 'react-native-fs';
+import {fotoMarcadaBase64} from '../../core/media/fotoMarcada';
 import {Contagem} from '../../domain/entities/Contagem';
 import {
   AppConfigDataSource,
@@ -8,6 +9,31 @@ import {
   DEFAULT_SERVER_CONFIG,
   RegraOperacionalLocal,
 } from './AppConfigDataSource';
+
+export interface TarefaCampo {
+  id: string;
+  titulo: string;
+  mensagem: string;
+  aberta: boolean;
+  aceita_em: string | null;
+  solicitacao: {
+    id: string;
+    cliente: string;
+    endereco: string;
+    cep: string;
+    inicio: string;
+    fim: string;
+    itens: string[];
+  } | null;
+}
+
+function mobileHeaders(cfg: AppServerConfig) {
+  return {
+    Authorization: `Basic ${toBase64(`${cfg.username}:${cfg.password}`)}`,
+    'X-Device-UUID': cfg.deviceUuid,
+    'X-Device-Model': cfg.deviceModel,
+  };
+}
 
 export interface SyncResult {
   sucesso: boolean;
@@ -238,6 +264,33 @@ export class DjangoSyncDataSource {
     };
   }
 
+  async listarTarefas(): Promise<TarefaCampo[]> {
+    const cfg = await this.obterConfig();
+    const response = await fetchComTimeout(`${cfg.serverUrl}/api/tarefas/`, {
+      method: 'GET',
+      headers: mobileHeaders(cfg),
+    });
+    const data = await lerJsonSeguro(response);
+    if (!response.ok || !Array.isArray(data)) {
+      throw new Error(data.detail || data.error || `Falha ao consultar tarefas (HTTP ${response.status}).`);
+    }
+    return data;
+  }
+
+  async aceitarTarefa(id: string): Promise<{aceitaEm: string} | 'conflito'> {
+    const cfg = await this.obterConfig();
+    const response = await fetchComTimeout(
+      `${cfg.serverUrl}/api/tarefas/${encodeURIComponent(id)}/aceitar/`,
+      {method: 'POST', headers: mobileHeaders(cfg)},
+    );
+    if (response.status === 409) return 'conflito';
+    const data = await lerJsonSeguro(response);
+    if (!response.ok || typeof data.aceita_em !== 'string') {
+      throw new Error(data.detail || data.error || `Falha ao aceitar tarefa (HTTP ${response.status}).`);
+    }
+    return {aceitaEm: data.aceita_em};
+  }
+
   async testarLogin(): Promise<SyncResult> {
     const cfg = await this.obterConfig();
     const url = `${cfg.serverUrl}/api/login/`;
@@ -288,15 +341,10 @@ export class DjangoSyncDataSource {
   async sincronizarRegraOperacional(): Promise<RegraOperacionalLocal | null> {
     const cfg = await this.obterConfig();
     const url = `${cfg.serverUrl}/api/regras/`;
-    const authHeader = `Basic ${toBase64(`${cfg.username}:${cfg.password}`)}`;
     try {
       const response = await fetchComTimeout(url, {
         method: 'GET',
-        headers: {
-          Authorization: authHeader,
-          'X-Device-UUID': cfg.deviceUuid,
-          'X-Device-Model': cfg.deviceModel,
-        },
+        headers: mobileHeaders(cfg),
       });
       if (response.status === 200) {
         const data = await lerJsonSeguro(response);
@@ -317,7 +365,14 @@ export class DjangoSyncDataSource {
     const url = `${cfg.serverUrl}/api/sincronizar/`;
 
     const itens = montarItensPayload(c);
-    const fotoB64 = await lerFotoBase64(c.imageUri);
+    let fotoB64: string | undefined;
+    try {
+      fotoB64 = c.evidencia?.marcacoes
+        ? await fotoMarcadaBase64(c.imageUri, c.evidencia.marcacoes)
+        : await lerFotoBase64(c.imageUri);
+    } catch {
+      return {sucesso: false, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
+    }
     if (fotoB64 && itens.length > 0) {
       itens[0].foto_base64 = fotoB64;
     }
@@ -339,16 +394,12 @@ export class DjangoSyncDataSource {
       itens,
     };
 
-    const authHeader = `Basic ${toBase64(`${cfg.username}:${cfg.password}`)}`;
-
     try {
       const response = await fetchComTimeout(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: authHeader,
-          'X-Device-UUID': cfg.deviceUuid,
-          'X-Device-Model': cfg.deviceModel,
+          ...mobileHeaders(cfg),
         },
         body: JSON.stringify(payload),
       });

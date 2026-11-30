@@ -8,9 +8,10 @@ import type {MarkerLayoutMode} from '../../core/ai/markerLayout';
 import type {OrientationFrame} from '../../core/ai/tableRowFilter';
 import {countByClass, createEditorHistory, editorReducer} from '../../core/utils/detectionEditorState';
 import type {EditorClass, EditorTool} from '../../core/utils/detectionEditorState';
-import {boxOnImage, clampTransform, containImage, focalZoom, INITIAL_TRANSFORM} from '../../core/utils/imageCoordinates';
+import {detectionMaskOnImage, clampTransform, containImage, focalZoom, INITIAL_TRANSFORM} from '../../core/utils/imageCoordinates';
 import type {ImageTransform, Point, Size} from '../../core/utils/imageCoordinates';
-import {classDisplayName, DetectionMarkerLayer, markerColor} from './DetectionMarkerLayer';
+import {additionDisplayName, groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
+import {DetectionMarkerLayer, markerColor} from './DetectionMarkerLayer';
 
 interface PhotoProps {
   uri: string;
@@ -64,7 +65,7 @@ export function DetectionEditor({uri, detections, aiDetections, cameraPitch, fra
     if (!rect) return [];
     return history.present.flatMap((detection, index) => {
       if (!aiDetectionSet.has(detection)) return [];
-      const box = boxOnImage(detection.box, rect);
+      const box = detectionMaskOnImage(detection, rect);
       return box ? [{index, box}] : [];
     });
   }, [aiDetectionSet, history.present, rect]);
@@ -78,7 +79,7 @@ export function DetectionEditor({uri, detections, aiDetections, cameraPitch, fra
   const controlHeight = useSharedValue(0);
   useEffect(() => {transform.value = INITIAL_TRANSFORM;}, [rect, transform]);
   const counts = countByClass(history.present);
-  const scoreboardLabels = new Set([...classes.map(c => c.label), ...detections.map(d => d.label)]);
+  const scoreboard = groupObjectCounts(counts, [...classes.map(c => c.label), ...detections.map(d => d.label)]);
   const dirty = history.present.length !== detections.length || history.present.some((d, i) => d !== detections[i]);
   const close = () => {
     if (!dirty) {onCancel(); return;}
@@ -139,12 +140,12 @@ export function DetectionEditor({uri, detections, aiDetections, cameraPitch, fra
         </GestureDetector>
         <Animated.View style={[styles.bottomControls, controlsStyle]} pointerEvents="box-none" onLayout={e => {controlHeight.value = e.nativeEvent.layout.height;}}>
           {tool === 'add' && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
-            {classes.map(cls => <Pressable key={cls.label} accessibilityRole="button" accessibilityState={{selected: selected?.label === cls.label}} accessibilityLabel={`Adicionar ${classDisplayName(cls.label)}`} onPress={() => setSelected(cls)} style={[styles.classChip, selected?.label === cls.label && styles.toolActive]}>
-              <View style={[styles.dot, {backgroundColor: markerColor(cls.label)}]}/><Text style={styles.white}>{classDisplayName(cls.label)}</Text>
+            {classes.map(cls => <Pressable key={cls.label} accessibilityRole="button" accessibilityState={{selected: selected?.label === cls.label}} accessibilityLabel={`Adicionar ${additionDisplayName(cls.label)}`} onPress={() => setSelected(cls)} style={[styles.classChip, selected?.label === cls.label && styles.toolActive]}>
+              <View style={[styles.dot, {backgroundColor: markerColor(cls.label)}]}/><Text style={styles.white}>{additionDisplayName(cls.label)}</Text>
             </Pressable>)}
           </ScrollView>}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
-            {[...scoreboardLabels].map(label => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label)}]}/><Text style={styles.white}>{classDisplayName(label)}: {counts[label] ?? 0}</Text></View>)}
+            {scoreboard.map(([label, count]) => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label)}]}/><Text style={styles.white}>{objectDisplayName(label)}: {count}</Text></View>)}
           </ScrollView>
           <View style={styles.toolbar}>
             <ToolButton glyph="✋" label="Navegar" active={tool === 'navigate'} onPress={() => setTool('navigate')}/>

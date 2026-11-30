@@ -30,6 +30,7 @@ const MIGRATIONS: string[] = [
    );`,
   // Preserva as contagens originais e acrescenta as quantidades corrigidas.
   `ALTER TABLE contagens ADD COLUMN por_classe_confirmada TEXT;`,
+  `ALTER TABLE contagens ADD COLUMN evidencia TEXT;`,
 ];
 
 export const db = open({name: 'contador.db'});

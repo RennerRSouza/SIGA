@@ -23,7 +23,7 @@ import { RootStackParamList } from '../navigation/types';
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
-  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, useSahi2x2 } = route.params;
+  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, useSahi2x2, tarefa } = route.params;
   const [editorOpen, setEditorOpen] = React.useState(false);
   const {
     state,
@@ -68,7 +68,7 @@ export function ResultScreen({ route, navigation }: Props) {
     }
 
     try {
-      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco);
+      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa);
       const syncRes = container.repo.ultimoResultadoSync;
       if (syncRes && !syncRes.sucesso) {
         const detalhe =
@@ -110,7 +110,7 @@ export function ResultScreen({ route, navigation }: Props) {
   const houveAlteracao = divergenciaPercentual > 0;
   // Junções existentes podem ser removidas, mas são geradas pelo pareamento da IA.
   const classesEditor = CLASS_NAMES.map((label, classId) => ({label, classId})).filter(c =>
-    c.label !== 'Brown-Fold-Table' && c.label !== 'table_joint',
+    c.label !== 'table_joint',
   );
 
   return (
@@ -118,6 +118,7 @@ export function ResultScreen({ route, navigation }: Props) {
       <ScrollView contentContainerStyle={styles.content}>
         
         {/* Contêiner da Imagem + Caixas + Placar */}
+        {tarefa && <Text style={styles.muted}>{tarefa.etapa} · {tarefa.titulo}</Text>}
         <View style={styles.imageWrapper}>
           <DetectionPreview uri={imageUri} detections={detections} cameraPitch={cameraPitch} frame={resultado.frame} onOpen={() => setEditorOpen(true)} />
         </View>

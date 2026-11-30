@@ -1,4 +1,19 @@
+import type {Detection} from './Detection';
+
+export interface ContextoTarefa {
+  tarefaId: string;
+  titulo: string;
+  pedidoId?: string;
+  etapa: 'Entrega' | 'Retirada';
+}
+
+export interface EvidenciaContagem {
+  tarefa?: ContextoTarefa;
+  marcacoes?: Pick<Detection, 'box' | 'maskBox'>[];
+}
+
 export interface Contagem {
+  evidencia?: EvidenciaContagem;
   id: string;
   imageUri: string;
   totalDetectado: number;   // O que a IA YOLO detectou

@@ -11,6 +11,7 @@ export class SalvarContagem {
 
   async execute(params: {
     imageUri: string;
+    evidencia?: Contagem['evidencia'];
     resultado: ResultadoContagem;
     totalConfirmado: number;
     porClasseConfirmada?: Record<string, number>;
@@ -36,6 +37,7 @@ export class SalvarContagem {
     const contagem: Contagem = {
       id: this.gerarId(),
       imageUri: params.imageUri,
+      evidencia: params.evidencia,
       totalDetectado: params.resultado.total,
       totalConfirmado: params.totalConfirmado,
       porClasse: params.resultado.porClasse,

@@ -12,7 +12,7 @@ import { useAppLocation } from '../hooks/useAppLocation';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
 
-export function CameraScreen({ navigation }: Props) {
+export function CameraScreen({ navigation, route }: Props) {
   const { hasPermission, requestPermission } = useCameraPermission();
   const device = useCameraDevice('back');
   const photoOutput = usePhotoOutput({});
@@ -74,6 +74,7 @@ export function CameraScreen({ navigation }: Props) {
     if (previewImage) {
       navigation.navigate('Resultado', { 
         imageUri: previewImage,
+        tarefa: route.params?.tarefa,
         cameraPitch: capturedAngle.pitch,
         cameraRoll: capturedAngle.roll,
         latitude: currentLocation.latitude,

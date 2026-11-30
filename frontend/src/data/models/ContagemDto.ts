@@ -3,6 +3,7 @@ import { Contagem } from '../../domain/entities/Contagem';
 export interface ContagemRow {
   id: string;
   image_uri: string;
+  evidencia?: string | null;
   total_detectado: number;
   total_confirmado: number;
   por_classe: string;
@@ -21,6 +22,7 @@ export interface ContagemRow {
 export const toRow = (c: Contagem): ContagemRow => ({
   id: c.id,
   image_uri: c.imageUri,
+  evidencia: c.evidencia ? JSON.stringify(c.evidencia) : null,
   total_detectado: c.totalDetectado,
   total_confirmado: c.totalConfirmado,
   por_classe: JSON.stringify(c.porClasse),
@@ -39,6 +41,7 @@ export const toRow = (c: Contagem): ContagemRow => ({
 export const fromRow = (r: ContagemRow): Contagem => ({
   id: r.id,
   imageUri: r.image_uri,
+  evidencia: r.evidencia == null ? undefined : JSON.parse(r.evidencia),
   totalDetectado: r.total_detectado,
   totalConfirmado: r.total_confirmado,
   porClasse: JSON.parse(r.por_classe),

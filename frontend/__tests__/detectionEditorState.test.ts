@@ -1,4 +1,4 @@
-import {boxOnImage, containImage, clampTransform, focalZoom, imageToViewport, viewportToImage, INITIAL_TRANSFORM} from '../src/core/utils/imageCoordinates';
+import {boxOnImage, containImage, clampTransform, detectionMaskOnImage, focalZoom, imageToViewport, viewportToImage, INITIAL_TRANSFORM} from '../src/core/utils/imageCoordinates';
 import {countByClass, createEditorHistory, divergenceByClass, editAtPoint, editorReducer, maxDivergence, totalOf} from '../src/core/utils/detectionEditorState';
 import {computeMarkerLayout} from '../src/core/ai/markerLayout';
 import type {Detection} from '../src/domain/entities/Detection';
@@ -9,6 +9,13 @@ const cls = {classId: 2, label: 'Gradil'};
 const table: Detection = {box: {x: 0.39, y: 0.49, width: 0.02, height: 0.02}, score: 0.9, classId: 0, label: 'Black-Fold-Table'};
 
 describe('editor de deteccoes', () => {
+  it('projeta a caixa observada, sem cobrir o número recentralizado nem lacunas inferidas', () => {
+    const observed = {x: 0.125, y: 0.25, width: 0.125, height: 0.25};
+    expect(detectionMaskOnImage({...table, maskBox: observed}, rect))
+      .toEqual({x: 50, y: 50, width: 50, height: 50});
+    expect(detectionMaskOnImage({...table, maskBox: null}, rect)).toBeNull();
+    expect(detectionMaskOnImage(table, rect)).toEqual(boxOnImage(table.box, rect));
+  });
   it('projeta e recorta a caixa da IA dentro da foto, sem cobrir a letterbox', () => {
     expect(boxOnImage({x: -0.125, y: 0.75, width: 0.375, height: 0.5}, rect))
       .toEqual({x: 0, y: 150, width: 100, height: 50});

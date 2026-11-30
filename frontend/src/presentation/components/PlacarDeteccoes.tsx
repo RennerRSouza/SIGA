@@ -1,5 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
+import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 
 type ContagemResultado = {
   porClasse: Record<string, number>;
@@ -18,9 +19,9 @@ export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado }) => {
     <View style={styles.container}>
       <Text style={styles.titulo}>Resultados Detalhados</Text>
       
-      {Object.entries(resultado.porClasse).map(([classe, quantidade]) => (
+      {groupObjectCounts(resultado.porClasse).map(([classe, quantidade]) => (
         <View key={classe} style={styles.linhaClasse}>
-          <Text style={styles.textoClasse}>{classe.toUpperCase()}</Text>
+          <Text style={styles.textoClasse}>{objectDisplayName(classe)}</Text>
           <Text style={styles.textoQuantidade}>{quantidade}</Text>
         </View>
       ))}

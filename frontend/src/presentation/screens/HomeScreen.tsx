@@ -26,6 +26,7 @@ import {
 } from '../../data/datasources/AppConfigDataSource';
 import {ServidorConfigModal} from '../components/ServidorConfigModal';
 import {useHistorico} from '../hooks/useHistorico';
+import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 import {RootStackParamList} from '../navigation/types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
@@ -138,6 +139,11 @@ export function HomeScreen({navigation}: Props) {
           </TouchableOpacity>
         </View>
 
+        <TouchableOpacity style={styles.actionCard} onPress={() => navigation.navigate('Tarefas')}>
+          <Text style={styles.actionTitle}>Tarefas de campo</Text>
+          <Text style={styles.actionDesc}>Consultar tarefas, entregas e retiradas</Text>
+        </TouchableOpacity>
+
         <Text style={styles.sectionTitle}>Nova Contagem</Text>
         <View style={styles.actionRow}>
           <TouchableOpacity
@@ -216,8 +222,8 @@ export function HomeScreen({navigation}: Props) {
                 ? `${item.latitude.toFixed(5)}, ${item.longitude.toFixed(5)}`
                 : 'Local não identificado';
 
-            const resumoItens = Object.entries(item.porClasseConfirmada ?? item.porClasse)
-              .map(([classe, qtd]) => `${qtd}x ${classe.replace(/_/g, ' ')}`)
+            const resumoItens = groupObjectCounts(item.porClasseConfirmada ?? item.porClasse)
+              .map(([classe, qtd]) => `${qtd}x ${objectDisplayName(classe)}`)
               .join(', ');
 
             const textoFinal = `Total: ${item.totalConfirmado} (${resumoItens})`;

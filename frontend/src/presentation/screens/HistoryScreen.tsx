@@ -13,7 +13,7 @@ import {
 import {container} from '../../core/di/container';
 import {theme} from '../../core/theme';
 import {maxDivergence} from '../../core/utils/detectionEditorState';
-import {classDisplayName} from '../components/DetectionMarkerLayer';
+import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 import {useHistorico} from '../hooks/useHistorico';
 
 export function HistoryScreen() {
@@ -102,13 +102,22 @@ export function HistoryScreen() {
                 <Text style={styles.total}>{item.totalConfirmado}</Text>
                 <View style={[styles.badge, item.sincronizado ? styles.badgeOk : styles.badgePendente]}>
                   <Text style={[styles.badgeText, item.sincronizado ? styles.badgeTextOk : styles.badgeTextPendente]}>
-                    {item.sincronizado ? 'Sincronizado' : 'Pendente'}
+                    {item.sincronizado ? (item.evidencia?.tarefa ? 'Contagem enviada' : 'Sincronizado') : 'Pendente'}
                   </Text>
                 </View>
               </View>
               <Text style={styles.muted}>
                 {new Date(item.criadoEm).toLocaleString()} • modelo {item.modeloVersao}
               </Text>
+
+              {item.evidencia?.tarefa && (
+                <Text style={styles.muted}>
+                  {item.evidencia.tarefa.etapa} · {item.evidencia.tarefa.titulo}
+                  {item.evidencia.tarefa.pedidoId
+                    ? '\nPedido ' + item.evidencia.tarefa.pedidoId + ' · vínculo pela auditoria web'
+                    : ''}
+                </Text>
+              )}
 
               {(item.endereco || (item.latitude && item.longitude)) && (
                 <TouchableOpacity
@@ -126,8 +135,8 @@ export function HistoryScreen() {
 
               {item.porClasseConfirmada && (
                 <Text style={styles.muted}>
-                  {[...new Set([...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada)])]
-                    .map(label => `${classDisplayName(label)}: ${item.porClasseConfirmada?.[label] ?? 0}`)
+                  {groupObjectCounts(item.porClasseConfirmada, [...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada)])
+                    .map(([label, count]) => `${objectDisplayName(label)}: ${count}`)
                     .join(' • ')}
                 </Text>
               )}

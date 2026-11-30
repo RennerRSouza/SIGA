@@ -7,6 +7,7 @@ import {
   estaDentroHorarioPermitido,
   formatarJanelaHorario,
 } from '../../data/datasources/AppConfigDataSource';
+import type {ContextoTarefa} from '../../domain/entities/Contagem';
 import {Detection} from '../../domain/entities/Detection';
 import {ResultadoContagem} from '../../domain/usecases/ContarObjetos';
 
@@ -82,7 +83,7 @@ export function useContagemFlow(
   const foraDoHorario = !estaDentroHorarioPermitido(regra);
 
   const salvar = useCallback(async (pitchCaptura?: number | null, cameraRoll?: number | null, latitude?: number | null,
-    longitude?: number | null, endereco?: string | null) => {
+    longitude?: number | null, endereco?: string | null, tarefa?: ContextoTarefa) => {
     if (state.status !== 'done') {
       return;
     }
@@ -106,6 +107,7 @@ export function useContagemFlow(
     try {
       await container.salvarContagem.execute({
         imageUri,
+        evidencia: {tarefa, marcacoes: detections.map(({box, maskBox}) => ({box, maskBox}))},
         resultado: state.resultado,
         totalConfirmado: confirmado,
         porClasseConfirmada,
@@ -122,6 +124,7 @@ export function useContagemFlow(
     }
   }, [
     state,
+    detections,
     imageUri,
     confirmado,
     porClasseConfirmada,

@@ -6,6 +6,7 @@ import {HomeScreen} from '../screens/HomeScreen';
 import {CameraScreen} from '../screens/CameraScreen';
 import {HistoryScreen} from '../screens/HistoryScreen';
 import {ResultScreen} from '../screens/ResultScreen';
+import {TarefasScreen} from '../screens/TarefasScreen';
 import {RootStackParamList} from './types';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -22,6 +23,7 @@ export function AppNavigator() {
           headerShown: false
         }}>
         <Stack.Screen name="Home" component={HomeScreen} />
+        <Stack.Screen name="Tarefas" component={TarefasScreen} options={{title: 'Tarefas de campo', headerShown: true}} />
         <Stack.Screen name="Camera" component={CameraScreen} options={{title: 'Capturar Imagem', headerShown: true}} />
         <Stack.Screen name="Resultado" component={ResultScreen} options={{title: 'Resultado da Contagem', headerShown: true}} />
         <Stack.Screen name="Historico" component={HistoryScreen} options={{title: 'Histórico', headerShown: true}} />

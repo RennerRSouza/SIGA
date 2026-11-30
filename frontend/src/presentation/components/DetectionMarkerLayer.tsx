@@ -12,15 +12,6 @@ const COLORS: Record<string, string> = {
   manual: '#AF52DE',
 };
 export const markerColor = (label: string) => COLORS[label] || '#FFD700';
-export function classDisplayName(label: string) {
-  const names: Record<string, string> = {
-    'Black-Fold-Table': 'Mesa preta',
-    'Brown-Fold-Table': 'Mesa marrom',
-    Gradil: 'Gradil',
-    table_joint: 'Mesa (junções)',
-  };
-  return names[label] || label;
-}
 
 export function DetectionMarkerLayer({
   detections,
