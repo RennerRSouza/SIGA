@@ -5,8 +5,10 @@ Roteamento principal do SIGA Web Admin e API Mobile.
 from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
-from django.conf.urls.static import static
+from django.http import HttpResponse
+from django.views.decorators.http import require_safe
 from django.contrib.auth import views as auth_views
+from siga_core.media import protected_media, catalog_image
 
 from siga_core.views import (
     # API Mobile (IA)
@@ -48,7 +50,14 @@ from siga_core.views import (
     WhatsAppWebhookAPIView,
 )
 
+@require_safe
+def health(request):
+    return HttpResponse('ok', content_type='text/plain')
+
+
 urlpatterns = [
+    path('healthz/', health, name='health'),
+    path('media/<path:name>', protected_media, name='protected_media'),
     # 1. Dashboard Principal
     path('', DashboardView.as_view(), name='dashboard'),
     path('dashboard/', DashboardView.as_view(), name='dashboard_alias'),
@@ -82,22 +91,23 @@ urlpatterns = [
     # 8. Django Admin Tradicional
     path('admin/', admin.site.urls),
 
-    # 9. Autenticação DRF (Navegador)
-    path('api-auth/', include('rest_framework.urls')),
-
-    # 10. Endpoints da API REST para o App Mobile
-    path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
-    path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
-    path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
-
     # 11. Pilares Extras: Vitrine Pública RFQ, Triagem, Notificações & Webhook WhatsApp
     path('portal/<slug:subdominio>/', PortalVitrinePublicaView.as_view(), name='portal_vitrine'),
+    path('portal/<slug:subdominio>/ativos/<int:pk>/imagem/', catalog_image, name='portal_ativo_imagem'),
     path('solicitacoes/', SolicitacaoListView.as_view(), name='solicitacao_list'),
     path('solicitacoes/<uuid:pk>/status/', SolicitacaoTriagemUpdateView.as_view(), name='solicitacao_status'),
     path('notificacoes/', CentralNotificacoesView.as_view(), name='central_notificacoes'),
-    path('api/webhooks/whatsapp/', WhatsAppWebhookAPIView.as_view(), name='webhook_whatsapp'),
 ]
 
-# Servir uploads de fotos de contagem (mídia) em ambiente de desenvolvimento
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+if settings.MOBILE_API_ENABLED:
+    urlpatterns += [
+        path('api-auth/', include('rest_framework.urls')),
+        path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
+        path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
+        path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
+    ]
+
+if settings.WHATSAPP_WEBHOOK_ENABLED:
+    urlpatterns += [
+        path('api/webhooks/whatsapp/', WhatsAppWebhookAPIView.as_view(), name='webhook_whatsapp'),
+    ]

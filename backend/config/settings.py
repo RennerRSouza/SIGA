@@ -148,6 +148,9 @@ REST_FRAMEWORK = {
 }
 # Configurações de CORS (Liberado para dev local com app mobile)
 CORS_ALLOW_ALL_ORIGINS = DEBUG
+PUBLIC_SIGNUP = True
+MOBILE_API_ENABLED = True
+WHATSAPP_WEBHOOK_ENABLED = True
 
 # Custom User Model (conforme DER do SIGA)
 AUTH_USER_MODEL = 'siga_core.Usuario'

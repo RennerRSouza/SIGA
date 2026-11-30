@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: siga-web-admin-demo
+    runtime: python
+    plan: free
+    region: oregon
+    rootDir: backend
+    buildCommand: python -m pip install -r requirements.txt && python manage.py collectstatic --noinput
+    startCommand: bash start-render.sh
+    healthCheckPath: /healthz/
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.18"
+      - key: DJANGO_SETTINGS_MODULE
+        value: config.settings_production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: SIGA_DEMO_PASSWORD_A
+        sync: false
+      - key: SIGA_DEMO_PASSWORD_B
+        sync: false

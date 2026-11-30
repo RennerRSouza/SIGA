@@ -103,7 +103,7 @@
                     <div class="col-md-6">
                       <div class="card h-100 border">
                         {% if ativo.imagem_referencia %}
-                          <img src="{{ ativo.imagem_referencia.url }}" class="card-img-top" alt="{{ ativo.nome_classe }}" style="height: 140px; object-fit: cover;">
+                          <img src="{% url 'portal_ativo_imagem' empresa.subdominio ativo.pk %}" class="card-img-top" alt="{{ ativo.nome_classe }}" style="height: 140px; object-fit: cover;">
                         {% else %}
                           <div class="bg-light text-center py-4 border-bottom">
                             <i class="bi bi-box-seam text-secondary fs-1"></i>

@@ -79,6 +79,7 @@
                 {% endif %}
               </td>
               <td class="text-end pe-3">
+                {% if user.tipo_operador == 'GESTOR' %}
                 <form method="post" action="{% url 'dispositivo_status' d.pk %}" class="d-inline">
                   {% csrf_token %}
                   {% if d.status_autorizacao == 'AUTORIZADO' %}
@@ -100,6 +101,7 @@
                     </button>
                   {% endif %}
                 </form>
+                {% endif %}
               </td>
             </tr>
           {% empty %}

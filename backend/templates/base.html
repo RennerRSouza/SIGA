@@ -30,7 +30,9 @@
           <li class="nav-item"><a class="nav-link" href="{% url 'inventario_list' %}">Inventários</a></li>
           <li class="nav-item"><a class="nav-link" href="{% url 'ativo_list' %}">Ativos</a></li>
           <li class="nav-item"><a class="nav-link" href="{% url 'usuario_list' %}">Usuários</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'regras_config' %}">Regras</a></li>
+          {% if user.tipo_operador == 'GESTOR' %}
+            <li class="nav-item"><a class="nav-link" href="{% url 'regras_config' %}">Regras</a></li>
+          {% endif %}
           <li class="nav-item"><a class="nav-link" href="{% url 'dispositivo_list' %}">Dispositivos</a></li>
           <li class="nav-item">
             <a class="nav-link" href="{% url 'solicitacao_list' %}">

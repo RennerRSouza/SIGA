@@ -190,16 +190,17 @@
         <h5 class="fw-bold mb-0 text-primary"><i class="bi bi-camera"></i> Inspeção Visual da Foto</h5>
       </div>
       <div class="card-body text-center p-4">
-        {% with primeiro_item=itens.0 %}
-          {% if primeiro_item and primeiro_item.foto %}
-            <img src="{{ primeiro_item.foto.url }}" alt="Foto da contagem" class="img-fluid rounded border shadow-sm" style="max-height: 480px;">
-          {% else %}
+        {% for item in itens_com_foto %}
+          <figure class="mb-3">
+            <img src="{{ item.foto.url }}" alt="Contagem de {{ item.classe_ativo.nome_classe }}" loading="lazy" class="img-fluid rounded border shadow-sm" style="max-height: 480px;">
+            <figcaption class="mt-2">{{ item.classe_ativo.nome_classe }}</figcaption>
+          </figure>
+        {% empty %}
             <div class="py-5 bg-light rounded border border-dashed">
               <i class="bi bi-image text-muted" style="font-size: 3.5rem;"></i>
               <p class="text-muted mt-2 mb-0">Foto em trânsito de sincronização ou modo de contagem rápida sem foto.</p>
             </div>
-          {% endif %}
-        {% endwith %}
+        {% endfor %}
       </div>
     </div>
 
@@ -208,7 +209,7 @@
   <!-- Coluna Direita: Parecer de Auditoria e Histórico (4 colunas) -->
   <div class="col-lg-4">
 
-    <!-- Card: Emissão de Parecer (Oculto na impressão) -->
+    {% if pode_auditar %}
     <div class="card shadow-sm border-0 mb-4 border-top border-primary border-4 no-print">
       <div class="card-header bg-white py-3">
         <h5 class="fw-bold mb-0"><i class="bi bi-pencil-square text-primary"></i> Emissão de Parecer</h5>
@@ -234,6 +235,7 @@
       </div>
     </div>
 
+    {% endif %}
     <!-- Card: Histórico de Logs (Append-Only) -->
     <div class="card shadow-sm border-0">
       <div class="card-header bg-white py-3">

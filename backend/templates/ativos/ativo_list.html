@@ -8,11 +8,13 @@
     <h1 class="h3 fw-bold mb-1">Catálogo de Ativos</h1>
     <p class="text-muted mb-0">Classes cadastradas para reconhecimento pela IA no aplicativo móvel</p>
   </div>
+  {% if user.tipo_operador == 'GESTOR' %}
   <div class="mt-2 mt-md-0">
     <a href="{% url 'ativo_novo' %}" class="btn btn-primary shadow-sm">
       <i class="bi bi-plus-circle"></i> Novo Ativo
     </a>
   </div>
+  {% endif %}
 </div>
 
 {% if ativos %}
@@ -60,11 +62,13 @@
           {% else %}
             <p class="text-muted small fst-italic mb-3">Sem descrição cadastrada</p>
           {% endif %}
+          {% if user.tipo_operador == 'GESTOR' %}
           <div class="mt-auto">
             <a href="{% url 'ativo_editar' ativo.pk %}" class="btn btn-outline-secondary btn-sm w-100">
               <i class="bi bi-pencil"></i> Editar Ativo
             </a>
           </div>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -74,9 +78,11 @@
         <i class="bi bi-box text-muted" style="font-size: 3rem;"></i>
         <h5 class="text-muted mt-2">Nenhum ativo cadastrado no catálogo</h5>
         <p class="text-muted small mb-3">Cadastre itens como Mesa Bistrô e Gradil para orientar a IA do app móvel.</p>
+        {% if user.tipo_operador == 'GESTOR' %}
         <a href="{% url 'ativo_novo' %}" class="btn btn-primary">
           <i class="bi bi-plus-circle"></i> Cadastrar Primeiro Ativo
         </a>
+        {% endif %}
       </div>
     </div>
   {% endfor %}

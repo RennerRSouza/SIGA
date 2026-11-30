@@ -9,9 +9,11 @@
     <p class="text-muted mb-0">Controle de operadores do aplicativo móvel</p>
   </div>
   <div class="mt-2 mt-md-0">
+    {% if user.tipo_operador == 'GESTOR' %}
     <a href="{% url 'usuario_novo' %}" class="btn btn-primary shadow-sm">
       <i class="bi bi-person-plus"></i> Novo Usuário
     </a>
+    {% endif %}
   </div>
 </div>
 
@@ -99,7 +101,7 @@
                 {% endif %}
               </td>
               <td class="text-end pe-3">
-                {% if u != user %}
+                {% if u != user and user.tipo_operador == 'GESTOR' %}
                   <form method="post" action="{% url 'usuario_status' u.pk %}" class="d-inline">
                     {% csrf_token %}
                     {% if u.status_ativo %}

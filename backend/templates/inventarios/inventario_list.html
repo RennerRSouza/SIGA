@@ -32,33 +32,47 @@
         </a>
       </li>
       <li class="nav-item">
-        <a class="nav-link py-1 px-3 {% if status_atual == 'DIVERGENTE' %}active bg-danger{% endif %}" href="{% url 'inventario_list' %}?status=DIVERGENTE">
+        <a class="nav-link py-1 px-3 {% if status_atual == 'DIVERGENTE' %}active bg-danger{% endif %}" href="{% querystring status="DIVERGENTE" page=None %}">
           <i class="bi bi-exclamation-triangle"></i> Divergentes (> 10%)
         </a>
       </li>
       <li class="nav-item">
-        <a class="nav-link py-1 px-3 {% if status_atual == 'EM_ANALISE' %}active{% endif %}" href="{% url 'inventario_list' %}?status=EM_ANALISE">
+        <a class="nav-link py-1 px-3 {% if status_atual == 'EM_ANALISE' %}active{% endif %}" href="{% querystring status="EM_ANALISE" page=None %}">
           Em Análise
         </a>
       </li>
       <li class="nav-item">
-        <a class="nav-link py-1 px-3 {% if status_atual == 'APROVADO' %}active bg-success{% endif %}" href="{% url 'inventario_list' %}?status=APROVADO">
+        <a class="nav-link py-1 px-3 {% if status_atual == 'APROVADO' %}active bg-success{% endif %}" href="{% querystring status="APROVADO" page=None %}">
           <i class="bi bi-check-circle"></i> Aprovados
         </a>
       </li>
       <li class="nav-item">
-        <a class="nav-link py-1 px-3 {% if status_atual == 'REJEITADO' %}active bg-dark{% endif %}" href="{% url 'inventario_list' %}?status=REJEITADO">
+        <a class="nav-link py-1 px-3 {% if status_atual == 'REJEITADO' %}active bg-dark{% endif %}" href="{% querystring status="REJEITADO" page=None %}">
           Rejeitados
         </a>
       </li>
     </ul>
   </div>
   <div class="col-lg-4">
-    <div class="input-group shadow-sm">
-      <span class="input-group-text bg-white border-end-0 text-muted"><i class="bi bi-search"></i></span>
-      <input type="text" id="campoBuscaInventario" class="form-control border-start-0" 
-             placeholder="Filtrar operador, ID ou aparelho..." autocomplete="off">
-    </div>
+    <form method="get" class="row g-2">
+      <input type="hidden" name="status" value="{{ status_atual }}">
+      <div class="col-12">
+        <label for="inventario-busca" class="form-label">Operador, lote ou dispositivo</label>
+        <input id="inventario-busca" type="search" name="q" maxlength="100" value="{{ request.GET.q }}" class="form-control">
+      </div>
+      <div class="col-6">
+        <label for="inventario-inicio" class="form-label">De</label>
+        <input id="inventario-inicio" type="date" name="inicio" value="{{ request.GET.inicio }}" class="form-control">
+      </div>
+      <div class="col-6">
+        <label for="inventario-fim" class="form-label">Até</label>
+        <input id="inventario-fim" type="date" name="fim" value="{{ request.GET.fim }}" class="form-control">
+      </div>
+      <div class="col-12">
+        <button class="btn btn-outline-primary" type="submit">Filtrar</button>
+        <a class="btn btn-link" href="{% url 'inventario_list' %}">Limpar</a>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -81,8 +95,7 @@
           </thead>
           <tbody>
             {% for inv in inventarios %}
-              <tr class="linha-inventario" 
-                  data-busca="{{ inv.id|lower }} {{ inv.usuario.username|lower }} {{ inv.usuario.get_full_name|lower }} {{ inv.dispositivo.modelo|lower }} {% for item in inv.itens.all %}{{ item.classe_ativo.nome_classe|lower }} {% endfor %}">
+              <tr>
                 <td class="ps-3 fw-bold">
                   <code>#{{ inv.id|stringformat:".8s" }}</code>
                 </td>
@@ -127,12 +140,6 @@
                 </td>
               </tr>
             {% endfor %}
-            <tr id="semInventariosBusca" class="d-none">
-              <td colspan="7" class="text-center py-4 text-muted">
-                <i class="bi bi-search fs-3 d-block mb-1 text-secondary opacity-50"></i>
-                Nenhum lote corresponde aos termos da busca digitada.
-              </td>
-            </tr>
           </tbody>
         </table>
       </div>
@@ -143,7 +150,7 @@
           <ul class="pagination pagination-sm mb-0">
             {% if page_obj.has_previous %}
               <li class="page-item">
-                <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if status_atual != 'TODOS' %}&status={{ status_atual }}{% endif %}">Anterior</a>
+                <a class="page-link" href="{% querystring page=page_obj.previous_page_number %}">Anterior</a>
               </li>
             {% endif %}
             <li class="page-item disabled">
@@ -151,7 +158,7 @@
             </li>
             {% if page_obj.has_next %}
               <li class="page-item">
-                <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if status_atual != 'TODOS' %}&status={{ status_atual }}{% endif %}">Próxima</a>
+                <a class="page-link" href="{% querystring page=page_obj.next_page_number %}">Próxima</a>
               </li>
             {% endif %}
           </ul>
@@ -167,39 +174,4 @@
     {% endif %}
   </div>
 </div>
-{% endblock %}
-
-{% block extra_js %}
-<script>
-  document.addEventListener("DOMContentLoaded", function () {
-    const inputBusca = document.getElementById("campoBuscaInventario");
-    const linhas = document.querySelectorAll(".linha-inventario");
-    const semResultados = document.getElementById("semInventariosBusca");
-
-    if (inputBusca) {
-      inputBusca.addEventListener("input", function () {
-        const termo = this.value.trim().toLowerCase();
-        let visiveis = 0;
-
-        linhas.forEach(function (linha) {
-          const busca = linha.getAttribute("data-busca") || "";
-          if (termo === "" || busca.includes(termo)) {
-            linha.style.display = "";
-            visiveis++;
-          } else {
-            linha.style.display = "none";
-          }
-        });
-
-        if (semResultados) {
-          if (visiveis === 0 && linhas.length > 0) {
-            semResultados.classList.remove("d-none");
-          } else {
-            semResultados.classList.add("d-none");
-          }
-        }
-      });
-    }
-  });
-</script>
 {% endblock %}

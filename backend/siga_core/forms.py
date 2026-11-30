@@ -88,6 +88,23 @@ class ClasseAtivoForm(forms.ModelForm):
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
 
+    def clean_imagem_referencia(self):
+        image = self.cleaned_data.get('imagem_referencia')
+        if getattr(image, 'image', None):
+            if image.size > 5 * 1024 * 1024:
+                raise forms.ValidationError('A imagem deve ter até 5 MB.')
+            if image.image.format not in {'JPEG', 'PNG', 'GIF', 'WEBP'}:
+                raise forms.ValidationError('Envie uma imagem JPEG, PNG, GIF ou WebP.')
+        return image
+
+    def clean_nome_classe(self):
+        name = self.cleaned_data['nome_classe']
+        if self.instance.empresa_id and ClasseAtivo.objects.filter(
+            empresa_id=self.instance.empresa_id, nome_classe__iexact=name,
+        ).exclude(pk=self.instance.pk).exists():
+            raise forms.ValidationError('Já existe um ativo com esse nome no catálogo.')
+        return name
+
 
 # ==============================================================================
 # REGRAS OPERACIONAIS MOBILE (UC02 / UML RegraOperacionalForm)
@@ -151,6 +168,8 @@ class UsuarioCreateForm(forms.Form):
     dias_acesso_ano = forms.IntegerField(
         required=False,
         initial=365,
+        min_value=1,
+        max_value=366,
         label="Limite de Dias de Acesso / Ano"
     )
     data_fim_contrato = forms.DateField(
@@ -169,6 +188,29 @@ class UsuarioCreateForm(forms.Form):
         if Usuario.objects.filter(username__iexact=u).exists():
             raise ValidationError("Este nome de usuário já está em uso.")
         return u
+
+    def clean(self):
+        data = super().clean()
+        password = data.get('password')
+        if password:
+            try:
+                validate_password(password, user=Usuario(
+                    username=data.get('username', ''),
+                    first_name=data.get('first_name', ''),
+                    last_name=data.get('last_name', ''),
+                    email=data.get('email', ''),
+                ))
+            except ValidationError as error:
+                self.add_error('password', error)
+        if data.get('tipo_operador') == TipoOperador.FUNCIONARIO and data.get('username'):
+            matricula = data.get('matricula') or f"MAT-{data['username']}"
+            if len(matricula) > 50:
+                self.add_error('matricula', 'Informe uma matrícula de até 50 caracteres.')
+            elif Funcionario.objects.filter(matricula=matricula).exists():
+                self.add_error('matricula', 'Esta matrícula já está em uso.')
+            else:
+                data['matricula'] = matricula
+        return data
 
 # ==============================================================================
 # PILAR 1: VITRINE PARAMETRIZADA & MANIFESTAÇÃO DE INTERESSE (RFQ)
