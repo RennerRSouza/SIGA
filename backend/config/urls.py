@@ -15,6 +15,7 @@ from siga_core.views import (
     LoginMobileAPIView,
     SincronizacaoAPIView,
     CatalogoAtivosAPIView,
+    RegraOperacionalMobileAPIView,
 
     # Auth & Dashboard
     SigaLoginView,
@@ -105,6 +106,7 @@ if settings.MOBILE_API_ENABLED:
         path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
         path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
         path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
+        path('api/regras/', RegraOperacionalMobileAPIView.as_view(), name='api_regras'),
     ]
 
 if settings.WHATSAPP_WEBHOOK_ENABLED:

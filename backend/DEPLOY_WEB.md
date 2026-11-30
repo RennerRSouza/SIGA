@@ -7,7 +7,8 @@ O repositório é `RennerRSouza/SIGA`. A alteração parte de `epic/siga-web-adm
 - O navegador usa sessão Django e envia o token CSRF nos formulários. Ativos e inventários são consultados na empresa da sessão. Gestores mantêm catálogo, regras, usuários e dispositivos e submetem o parecer de auditoria.
 - `GET /inventarios/` aceita `status`, `q` (operador, lote, dispositivo ou ativo), `inicio` e `fim` em YYYY-MM-DD e `page`. As datas são inclusivas e filtram o horário de término no fuso configurado no Django.
 - `POST /inventarios/<uuid>/` recebe `acao` (`APROVAR` ou `REJEITAR`) e `parecer`. Um lote concluído mantém seu parecer. Fotos de contagem exigem uma sessão da empresa. Fotos de catálogo exibidas na vitrine pública têm uma rota própria.
-- As rotas mobile e o webhook ficam desabilitados na configuração publicada. No ambiente local, a sincronização mantém o lote original quando recebe novamente o mesmo ID do mesmo operador. A primeira gravação retorna 201 e a repetição retorna 200. IDs de outros operadores retornam 404.
+- O Blueprint habilita o cadastro público de empresa com gestor e as rotas mobile `/api/login/`, `/api/catalogo/`, `/api/regras/` e `/api/sincronizar/`. Use a URL HTTPS do serviço no campo Servidor do aplicativo. Catálogo, regras e sincronização exigem autenticação e identificação de dispositivo. O webhook de WhatsApp é configurado separadamente.
+- A sincronização aceita fotos em Base64 de até 5 MB e mantém o lote original quando recebe novamente o mesmo ID do mesmo operador. A primeira gravação e o reenvio bem-sucedido retornam 201. IDs de outros operadores retornam 404.
 
 ## Demonstração
 

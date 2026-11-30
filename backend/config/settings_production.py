@@ -8,8 +8,9 @@ from .settings import *
 
 DEBUG = False
 CORS_ALLOW_ALL_ORIGINS = False
-PUBLIC_SIGNUP = False
-MOBILE_API_ENABLED = False
+PUBLIC_SIGNUP = config('PUBLIC_SIGNUP', default=False, cast=bool)
+MOBILE_API_ENABLED = config('MOBILE_API_ENABLED', default=False, cast=bool)
+MOBILE_DEVICE_REQUIRED = True
 WHATSAPP_WEBHOOK_ENABLED = False
 
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='', cast=Csv())

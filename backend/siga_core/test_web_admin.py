@@ -1,3 +1,5 @@
+from base64 import b64encode
+from io import BytesIO
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
@@ -8,6 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
+from PIL import Image
 
 from .models import ClasseAtivo, Empresa, Inventario, ItemInventario, LogAuditoria, Usuario
 
@@ -115,7 +118,7 @@ class WebAdminFlowTests(TestCase):
         inventory.status_auditoria = Inventario.StatusAuditoria.APROVADO
         inventory.save(update_fields=['status_auditoria'])
         retry = client.post(url, data, format='json')
-        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.status_code, 201)
         self.assertEqual(retry.data['status'], Inventario.StatusAuditoria.APROVADO)
         self.assertEqual(inventory.itens.count(), 1)
         self.assertTrue(ClasseAtivo.objects.filter(empresa=self.other_manager.empresa, codigo_yolo='gradil').exists())
@@ -123,3 +126,57 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(client.post(url, data, format='json').status_code, 404)
         inventory.refresh_from_db()
         self.assertEqual(inventory.empresa_id, self.manager.empresa_id)
+
+    @override_settings(MOBILE_DEVICE_REQUIRED=True)
+    def test_mobile_contract_with_device_rules_and_photo(self):
+        device = {'HTTP_X_DEVICE_UUID': 'mobile-contract-test'}
+        client = APIClient()
+        response = client.post(reverse('api_login'), {
+            'username': self.manager.username,
+            'password': 'test-example-F9z2kp',
+        }, format='json', **device)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['dispositivo']['status_autorizacao'], 'AUTORIZADO')
+        client.credentials(HTTP_AUTHORIZATION='Basic ' + b64encode(
+            f'{self.manager.username}:test-example-F9z2kp'.encode(),
+        ).decode())
+        self.assertEqual(client.get(reverse('api_regras')).status_code, 400)
+        self.assertEqual(client.get(reverse('api_regras'), **device).data['limite_edicao_manual_pct'], 20)
+        response = client.get(reverse('api_catalogo'), **device)
+        self.assertEqual([item['codigo_yolo'] for item in response.data], ['gradil'])
+
+        with BytesIO() as output:
+            Image.new('RGB', (2, 2)).save(output, format='PNG')
+            encoded = b64encode(output.getvalue()).decode()
+        now = timezone.now().isoformat()
+        payload = {
+            'id': str(uuid4()), 'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': 'gradil', 'qtd_detectada_ia': 4,
+                       'qtd_confirmada_humano': 4, 'foto_base64': encoded}],
+        }
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            response = client.post(reverse('api_sincronizar'), payload, format='json', **device)
+            self.assertEqual(response.status_code, 201)
+            photo = Inventario.objects.get(pk=payload['id']).itens.get().foto
+            self.assertTrue(photo.storage.exists(photo.name))
+            payload['id'] = str(uuid4())
+            payload['itens'][0]['foto_base64'] = 'invalid!'
+            self.assertEqual(client.post(reverse('api_sincronizar'), payload, format='json', **device).status_code, 422)
+
+        client.force_authenticate(self.other_manager)
+        self.assertEqual(client.get(reverse('api_regras'), **device).status_code, 403)
+
+    def test_public_signup_initializes_company_and_manager(self):
+        self.assertContains(self.client.get(reverse('login')), 'Cadastre sua empresa')
+        response = self.client.post(reverse('cadastro_empresa'), {
+            'razao_social': 'Locadora de teste', 'subdominio': 'locadora-teste',
+            'first_name': 'Pessoa', 'last_name': 'Teste', 'email': 'teste@example.com',
+            'username': 'gestor-cadastro', 'password1': 'example-test-Js3Tm7',
+            'password2': 'example-test-Js3Tm7',
+        })
+        self.assertRedirects(response, reverse('login'))
+        manager = Usuario.objects.get(username='gestor-cadastro')
+        self.assertEqual(manager.tipo_operador, 'GESTOR')
+        self.assertEqual(manager.empresa.subdominio, 'locadora-teste')
+        self.assertEqual(manager.empresa.regras_operacionais.count(), 2)
+        self.assertTrue(manager.empresa.classes_ativos.exists())

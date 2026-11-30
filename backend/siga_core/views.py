@@ -22,6 +22,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.exceptions import PermissionDenied as APIPermissionDenied, ValidationError as APIValidationError
+from rest_framework.throttling import AnonRateThrottle
 
 from .forms import (
     CadastroEmpresaForm, ClasseAtivoForm,
@@ -55,6 +57,7 @@ class CompanyManagerMixin(CompanyRequiredMixin):
         return super().dispatch(request, *args, **kwargs)
 
 
+@transaction.atomic
 def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     """
     Registra ou atualiza um DispositivoMovel vinculado ao usuário e à sua empresa:
@@ -67,15 +70,16 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     if not empresa or not device_uuid:
         return None, False
 
-    modelo_limpo = (device_model or '').strip() or 'Dispositivo Mobile/Web'
+    Usuario.objects.select_for_update().get(pk=usuario.pk)
+    modelo_limpo = (device_model or '').strip()[:100] or 'Dispositivo Mobile/Web'
     agora = timezone.now()
 
     dispositivo = DispositivoMovel.objects.filter(
-        empresa=empresa,
         uuid_dispositivo=device_uuid
     ).first()
 
     if dispositivo:
+        validar_vinculo_dispositivo(dispositivo, usuario)
         campos_update = ['ultima_atuacao']
         dispositivo.ultima_atuacao = agora
         if not dispositivo.usuario_responsavel:
@@ -98,15 +102,91 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
         else DispositivoMovel.StatusAutorizacao.AUTORIZADO
     )
 
-    dispositivo = DispositivoMovel.objects.create(
-        empresa=empresa,
-        usuario_responsavel=usuario,
+    dispositivo, criado = DispositivoMovel.objects.get_or_create(
         uuid_dispositivo=device_uuid,
-        modelo=modelo_limpo,
-        status_autorizacao=status_inicial,
-        ultima_atuacao=agora,
+        defaults={
+            'empresa': empresa,
+            'usuario_responsavel': usuario,
+            'modelo': modelo_limpo,
+            'status_autorizacao': status_inicial,
+            'ultima_atuacao': agora,
+        },
     )
-    return dispositivo, True
+    validar_vinculo_dispositivo(dispositivo, usuario)
+    return dispositivo, criado
+
+
+def validar_vinculo_dispositivo(dispositivo, usuario):
+    if dispositivo.empresa_id != usuario.empresa_id or (
+        dispositivo.usuario_responsavel_id and dispositivo.usuario_responsavel_id != usuario.pk
+    ):
+        raise PermissionDenied('Dispositivo vinculado a outra conta.')
+
+
+def mobile_device(request, user=None, *, from_login=False):
+    user = user or request.user
+    if not user.status_ativo or not user.empresa_id or not user.empresa.status_ativo:
+        raise APIPermissionDenied('Usuário ou empresa desativada.')
+
+    device_id = request.headers.get('X-Device-UUID')
+    model = request.headers.get('X-Device-Model')
+    if from_login:
+        device_id = device_id or request.data.get('device_uuid')
+        model = model or request.data.get('device_model')
+    if device_id is None and not settings.MOBILE_DEVICE_REQUIRED:
+        return None
+    if not isinstance(device_id, str) or not 1 <= len(device_id.strip()) <= 100:
+        raise APIValidationError({'error': 'Informe um identificador de dispositivo válido.'})
+    if model is not None and not isinstance(model, str):
+        raise APIValidationError({'error': 'Modelo de dispositivo inválido.'})
+    try:
+        device, _ = registrar_e_verificar_dispositivo(user, device_id, model)
+    except PermissionDenied as error:
+        raise APIPermissionDenied(str(error)) from error
+    return device
+
+
+def mobile_policy(user, rule=None):
+    profile = user.tipo_operador
+    if profile == TipoOperador.GESTOR:
+        profile = TipoOperador.FUNCIONARIO
+    if rule is None:
+        rule = RegraOperacionalMobile.objects.filter(
+            empresa_id=user.empresa_id, tipo_operador_alvo=profile,
+        ).first()
+    now = timezone.localtime().time()
+    start = rule.horario_inicio if rule else None
+    end = rule.horario_fim if rule else None
+    allowed = True
+    if start and end:
+        allowed = start <= now <= end if start <= end else now >= start or now <= end
+    return {
+        'tipo_operador_alvo': profile,
+        'limite_edicao_manual_pct': float(rule.limite_edicao_manual_pct) if rule else 20.0,
+        'tolerancia_erro_ia_pct': float(rule.tolerancia_erro_ia_pct) if rule else 10.0,
+        'exige_justificativa': rule.exige_justificativa if rule else True,
+        'bloquear_excesso_edicao': True,
+        'horario_inicio': start.strftime('%H:%M') if start else None,
+        'horario_fim': end.strftime('%H:%M') if end else None,
+        'versao': rule.versao if rule else 1,
+        'servidor_hora_local': now.strftime('%H:%M'),
+        'dentro_horario_permitido': allowed,
+    }
+
+
+class MobileLoginThrottle(AnonRateThrottle):
+    rate = '30/min'
+
+
+class MobileDeviceAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.device = mobile_device(request)
+        if self.device and self.device.status_autorizacao != DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            raise APIPermissionDenied('Dispositivo bloqueado ou pendente de homologação.')
+
 
 
 # ==============================================================================
@@ -120,6 +200,7 @@ class LoginMobileAPIView(APIView):
     """
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [MobileLoginThrottle]
 
     def post(self, request, *args, **kwargs):
         username = request.data.get('username')
@@ -138,10 +219,7 @@ class LoginMobileAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        device_uuid = request.headers.get('X-Device-UUID') or request.data.get('device_uuid')
-        device_model = request.headers.get('X-Device-Model') or request.data.get('device_model', 'Smartphone Mobile')
-
-        dispositivo, criado = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+        dispositivo = mobile_device(request, usuario, from_login=True)
         if dispositivo:
             if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
                 return Response(
@@ -167,6 +245,7 @@ class LoginMobileAPIView(APIView):
                 "usuario": usuario.username,
                 "nome": usuario.get_full_name() or usuario.username,
                 "tipo_operador": usuario.tipo_operador,
+                "regra_operacional": mobile_policy(usuario),
                 "dispositivo": {
                     "uuid": dispositivo.uuid_dispositivo if dispositivo else None,
                     "modelo": dispositivo.modelo if dispositivo else None,
@@ -180,7 +259,7 @@ class LoginMobileAPIView(APIView):
         )
 
 
-class SincronizacaoAPIView(APIView):
+class SincronizacaoAPIView(MobileDeviceAPIView):
     """
     Endpoint de sincronização offline-first do App Mobile React Native.
     Recebe lote de inventário gerado localmente com contagens YOLO.
@@ -188,40 +267,14 @@ class SincronizacaoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        empresa = getattr(request.user, 'empresa', None)
-        if empresa and (not request.user.status_ativo or not empresa.status_ativo):
-            return Response({'error': 'Acesso desativado.'}, status=status.HTTP_403_FORBIDDEN)
-        if not empresa:
-            return Response(
-                {"error": "Usuário não vinculado a uma Empresa."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        empresa = request.user.empresa
+        dispositivo = self.device
 
-        # 1. Validação do Dispositivo via Header
-        device_uuid = request.headers.get('X-Device-UUID')
-        dispositivo = None
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        # 2. Validação dos dados e regras operacionais (10% IA + Justificativa)
         serializer = InventarioSyncSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
             return Response(
-                {"error": "Violação de regra operacional", "detalhes": serializer.errors},
+                {"error": "Violação de regra operacional", "detalhes": serializer.errors,
+                 "regra_operacional": mobile_policy(request.user)},
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY
             )
 
@@ -249,7 +302,11 @@ class SincronizacaoAPIView(APIView):
             if inventario.empresa_id != empresa.pk or inventario.usuario_id != request.user.pk:
                 raise Http404
             if not created:
-                return Response({'id': str(inventario.pk), 'status': inventario.status_auditoria})
+                return Response({
+                    'id': str(inventario.pk), 'status': inventario.status_auditoria,
+                    'message': 'Inventário já sincronizado.',
+                    'regra_operacional': mobile_policy(request.user, regra),
+                }, status=status.HTTP_201_CREATED)
 
             item_ids = [
                 item.get('id') or uuid.uuid5(inventario_id, str(index))
@@ -295,44 +352,22 @@ class SincronizacaoAPIView(APIView):
                 "id": str(inventario.id),
                 "status": inventario.status_auditoria,
                 "timestamp": timezone.now().isoformat(),
-                "message": "Inventário sincronizado com sucesso."
+                "message": "Inventário sincronizado com sucesso.",
+                "regra_operacional": mobile_policy(request.user, regra),
             },
             status=status.HTTP_201_CREATED
         )
 
 
-class CatalogoAtivosAPIView(APIView):
-    """
-    Endpoint para o Mobile baixar as classes de ativos homologadas pela empresa
-    (ex: Mesa Bistrô, Gradil) para orientar o modelo de IA local.
-    """
-    permission_classes = [IsAuthenticated]
-
+class CatalogoAtivosAPIView(MobileDeviceAPIView):
     def get(self, request):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            return Response([], status=status.HTTP_200_OK)
+        assets = request.user.empresa.classes_ativos.values('id', 'nome_classe', 'codigo_yolo', 'categoria')
+        return Response(list(assets))
 
-        device_uuid = request.headers.get('X-Device-UUID')
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
 
-        ativos = empresa.classes_ativos.all().values('id', 'nome_classe', 'codigo_yolo', 'categoria')
-        return Response(list(ativos), status=status.HTTP_200_OK)
+class RegraOperacionalMobileAPIView(MobileDeviceAPIView):
+    def get(self, request):
+        return Response(mobile_policy(request.user))
 
 
 # ==============================================================================
