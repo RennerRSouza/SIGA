@@ -250,7 +250,6 @@ class WebAdminFlowTests(TestCase):
         self.inventory.status_auditoria = Inventario.StatusAuditoria.APROVADO
         self.inventory.save(update_fields=['status_auditoria'])
         self.assertEqual(api.post(url).status_code, 409)
-
     def test_mobile_table_joint_matches_the_default_bistro_in_its_company(self):
         client = APIClient()
         client.force_authenticate(self.manager)
