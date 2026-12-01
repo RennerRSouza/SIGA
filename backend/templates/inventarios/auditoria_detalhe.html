@@ -194,7 +194,11 @@
       <div class="card-body text-center p-4">
         {% for item in itens_com_foto %}
           <figure class="mb-3">
-            <img src="{% url 'protected_media' item.foto.name %}" alt="Contagem de {{ item.classe_ativo.nome_classe }}" loading="lazy" class="img-fluid rounded border shadow-sm" style="max-height: 480px;">
+            <img src="{% url 'protected_media' item.foto.name %}" alt="Contagem de {{ item.classe_ativo.nome_classe }}" loading="eager" decoding="async" class="img-fluid rounded border shadow-sm" style="max-height: 480px;" onerror="this.classList.add('d-none'); this.nextElementSibling.classList.remove('d-none');">
+            <div class="d-none py-4 bg-light rounded border border-dashed text-muted small">
+              <i class="bi bi-image-alt fs-3 d-block mb-1"></i>
+              Foto indisponível no armazenamento temporário deste ambiente.
+            </div>
             <figcaption class="mt-2">{{ item.classe_ativo.nome_classe }}</figcaption>
           </figure>
         {% empty %}

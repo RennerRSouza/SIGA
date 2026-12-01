@@ -702,3 +702,30 @@ class WebAdminFlowTests(TestCase):
                     self.assertEqual(device.ultima_atuacao, old)
                     self.client.post(reverse('dispositivo_status', args=[device.pk]), {'acao': 'AUTORIZAR'})
                     self.assertEqual(api.get(reverse('api_regras'), **headers).status_code, 200)
+
+    def test_audit_detail_photo_eager_and_clean_yolo_catalog_labels(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from siga_core.catalogo_ia import CLASSES_POR_CODIGO
+
+        self.assertIn('mesa_bistro', CLASSES_POR_CODIGO)
+        self.assertEqual(CLASSES_POR_CODIGO['mesa_bistro']['nome'], 'Bistrô Marrom')
+        self.assertEqual(CLASSES_POR_CODIGO['black_fold_table']['nome'], 'Bistrô Preto')
+        self.assertNotIn('brown_fold_table', CLASSES_POR_CODIGO)
+
+        item = self.inventory.itens.get()
+        tiny_gif = (
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
+            b'\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00'
+            b'\x00\x02\x02D\x01\x00;'
+        )
+        item.foto.save('audit_e2e_test.gif', SimpleUploadedFile('audit_e2e_test.gif', tiny_gif, content_type='image/gif'))
+        try:
+            self.client.force_login(self.manager)
+            response = self.client.get(self.audit_url)
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, f'/media/{item.foto.name}')
+            self.assertContains(response, 'loading="eager"')
+            self.assertNotContains(response, 'loading="lazy"')
+        finally:
+            if item.foto:
+                item.foto.delete(save=True)
