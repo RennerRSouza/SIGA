@@ -1,2 +1,5 @@
 /staticfiles/
 /media/
+/media-notification-demo/
+/db.notification-demo.sqlite3
+/TESTE_EMAIL_REAL.py

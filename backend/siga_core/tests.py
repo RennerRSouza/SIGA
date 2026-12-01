@@ -162,7 +162,7 @@ class SigaCoreViewTests(TestCase):
             first_name="Carlos",
             last_name="Campo",
             empresa=self.empresa,
-            tipo_operador=TipoOperador.FUNCIONARIO,
+            tipo_operador=TipoOperador.GESTOR,
         )
         client_op = Client()
 
@@ -224,7 +224,7 @@ class SigaCoreViewTests(TestCase):
             email="bloq@logbrasil.com.br",
             password="password123",
             empresa=self.empresa,
-            tipo_operador=TipoOperador.FUNCIONARIO,
+            tipo_operador=TipoOperador.GESTOR,
         )
         disp = DispositivoMovel.objects.create(
             empresa=self.empresa,

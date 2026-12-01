@@ -148,10 +148,11 @@ REST_FRAMEWORK = {
 }
 # Configurações de CORS (Liberado para dev local com app mobile)
 CORS_ALLOW_ALL_ORIGINS = DEBUG
-PUBLIC_SIGNUP = True
+PUBLIC_SIGNUP = config('PUBLIC_SIGNUP', default=False, cast=bool)
 MOBILE_API_ENABLED = True
 MOBILE_DEVICE_REQUIRED = False
 WHATSAPP_WEBHOOK_ENABLED = True
+NOTIFICATION_PREVIEW = False
 RESEND_API_KEY = config('RESEND_API_KEY', default='')
 SIGA_EMAIL_FROM = config('SIGA_EMAIL_FROM', default='')
 SIGA_WHATSAPP_TOKEN = config('SIGA_WHATSAPP_TOKEN', default='')

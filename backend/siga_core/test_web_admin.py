@@ -4,11 +4,16 @@ import json
 from tempfile import TemporaryDirectory
 from datetime import time, timedelta
 from unittest.mock import patch
+from unittest import skipUnless
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from urllib.error import HTTPError
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
 from django.core.management import call_command
-from django.test import Client, RequestFactory, TestCase, override_settings
+from django.db import close_old_connections, connection
+from django.test import Client, RequestFactory, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -16,12 +21,61 @@ from PIL import Image
 
 from .models import (
     ClasseAtivo, DispositivoMovel, Empresa, HistoricoEvento, Inventario, ItemInventario, ItemSolicitacaoInteresse,
-    LogAuditoria, NotificacaoInterna, RegraOperacionalMobile, SolicitacaoInteresse, Usuario,
+    ConviteGestor, LogAuditoria, NotificacaoInterna, RegraOperacionalMobile, SolicitacaoInteresse, Usuario,
 )
 from .forms import RegraOperacionalForm
 from .notification_email import send_customer_update, send_notification_email
 from .stock import calculate_stock
 from .views import mobile_policy
+
+
+@skipUnless(connection.vendor == 'postgresql', 'Teste de bloqueio de linhas do PostgreSQL')
+class ConcurrentAcceptanceTests(TransactionTestCase):
+    def test_only_one_operator_claims_open_task(self):
+        company = Empresa.objects.create(razao_social='Concorrência', schema_name='race', subdominio='race')
+        operators = [Usuario.objects.create_user(username=f'campo-{i}', empresa=company) for i in range(2)]
+        task = NotificacaoInterna.objects.create(
+            empresa=company, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+        )
+        url = reverse('api_tarefa_aceitar', args=[task.pk])
+        ready = Barrier(2, timeout=10)
+
+        def accept(operator):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(operator)
+                ready.wait()
+                return client.post(url).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertEqual(sorted(executor.map(accept, operators)), [200, 409])
+        task.refresh_from_db()
+        event = HistoricoEvento.objects.get(acao='TAREFA_ACEITA')
+        self.assertEqual(event.autor_id, task.aceita_por_id)
+
+    def test_only_one_registration_consumes_an_invite(self):
+        company = Empresa.objects.create(razao_social='Convites', schema_name='invite', subdominio='invite')
+        _, token = ConviteGestor.emitir('gestor@example.test', empresa=company)
+        url = reverse('aceitar_convite_gestor', args=[token])
+        ready = Barrier(2, timeout=10)
+
+        def accept(index):
+            close_old_connections()
+            try:
+                ready.wait()
+                return Client().post(url, {
+                    'username': f'convidado-{index}', 'first_name': 'Pessoa', 'last_name': 'Teste',
+                    'password1': 'Independent-race-306', 'password2': 'Independent-race-306',
+                }).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertEqual(sorted(executor.map(accept, range(2))), [302, 404])
+        self.assertEqual(Usuario.objects.filter(empresa=company, email='gestor@example.test').count(), 1)
 
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
@@ -58,7 +112,7 @@ class WebAdminFlowTests(TestCase):
 
     def test_audit_requires_manager_and_is_final(self):
         self.client.force_login(self.operator)
-        self.assertNotContains(self.client.get(self.audit_url), 'Emissão de Parecer')
+        self.assertEqual(self.client.get(self.audit_url).status_code, 403)
         self.assertEqual(self.client.post(self.audit_url, {'acao': 'APROVAR', 'parecer': 'Conferido'}).status_code, 403)
         self.assertEqual(self.client.post(reverse('regras_config')).status_code, 403)
 
@@ -78,6 +132,28 @@ class WebAdminFlowTests(TestCase):
         client = Client(enforce_csrf_checks=True)
         client.force_login(self.manager)
         self.assertEqual(client.post(self.audit_url, {'acao': 'APROVAR', 'parecer': 'Conferido'}).status_code, 403)
+
+    def test_only_managers_enter_the_web_panel(self):
+        password = 'operador-local-teste-9'
+        self.operator.set_password(password)
+        self.operator.save(update_fields=['password'])
+        response = self.client.post(reverse('login'), {
+            'username': self.operator.username,
+            'password': password,
+            'device_uuid': 'WEB-OPERATOR',
+        })
+        self.assertContains(response, 'O painel web é exclusivo para gestores')
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertFalse(DispositivoMovel.objects.filter(uuid_dispositivo='WEB-OPERATOR').exists())
+        self.client.force_login(self.operator)
+        for route in ('dashboard', 'inventario_list', 'ativo_list', 'usuario_list', 'regras_config',
+                      'dispositivo_list', 'solicitacao_list', 'central_notificacoes'):
+            with self.subTest(route=route):
+                self.assertEqual(self.client.get(reverse(route)).status_code, 403)
+        self.assertEqual(self.client.get(reverse('portal_vitrine', args=['siga-web-demo-a'])).status_code, 200)
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        self.assertEqual(api.get(reverse('api_regras')).status_code, 200)
 
     def test_catalog_validates_duplicate_name_within_each_company(self):
         self.client.force_login(self.manager)
@@ -100,7 +176,7 @@ class WebAdminFlowTests(TestCase):
             self.assertContains(self.client.get(self.audit_url), item.foto.url)
             response = self.client.get(item.foto.url)
             self.assertEqual(response.status_code, 200)
-            response.close()
+            self.assertEqual(b''.join(response.streaming_content), b'test image content')
             self.client.force_login(self.other_manager)
             self.assertEqual(self.client.get(item.foto.url).status_code, 404)
 
@@ -108,7 +184,7 @@ class WebAdminFlowTests(TestCase):
             asset.imagem_referencia.save('catalogo.png', ContentFile(b'test image content'))
             public = Client().get(reverse('portal_ativo_imagem', args=[self.manager.empresa.subdominio, asset.pk]))
             self.assertEqual(public.status_code, 200)
-            public.close()
+            self.assertEqual(b''.join(public.streaming_content), b'test image content')
             self.assertEqual(Client().get(
                 reverse('portal_ativo_imagem', args=[self.other_manager.empresa.subdominio, asset.pk]),
             ).status_code, 404)
@@ -175,6 +251,7 @@ class WebAdminFlowTests(TestCase):
         client.force_authenticate(self.other_manager)
         self.assertEqual(client.get(reverse('api_regras'), **device).status_code, 403)
 
+    @override_settings(PUBLIC_SIGNUP=True)
     def test_public_signup_initializes_company_and_manager(self):
         self.assertContains(self.client.get(reverse('login')), 'Cadastre sua empresa')
         response = self.client.post(reverse('cadastro_empresa'), {
@@ -189,6 +266,71 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(manager.empresa.subdominio, 'locadora-teste')
         self.assertEqual(manager.empresa.regras_operacionais.count(), 2)
         self.assertTrue(manager.empresa.classes_ativos.exists())
+
+    @override_settings(PUBLIC_SIGNUP=False)
+    def test_invites_are_scoped_single_use_revocable_and_bound_to_email(self):
+        self.assertEqual(self.client.get(reverse('cadastro_empresa')).status_code, 404)
+        invitations = reverse('convites_gestor')
+        self.client.force_login(self.manager)
+        created = self.client.post(invitations, {'email': 'gestor-convidado@example.test'})
+        url = created.context['link']
+        invite = ConviteGestor.objects.get(empresa=self.manager.empresa)
+        self.client.force_login(self.other_manager)
+        self.assertEqual(self.client.post(invitations, {'revogar': invite.pk}).status_code, 404)
+        self.client.logout()
+        data = {
+            'first_name': 'Gestor', 'last_name': 'Convidado', 'email': 'trocado@example.test',
+            'username': 'gestor-convidado', 'password1': 'Independent-pass-306',
+            'password2': 'Independent-pass-306',
+        }
+        self.assertRedirects(self.client.post(url, data), reverse('login'))
+        user = Usuario.objects.get(username='gestor-convidado')
+        self.assertEqual(user.empresa_id, self.manager.empresa_id)
+        self.assertEqual(user.email, 'gestor-convidado@example.test')
+        self.assertEqual(self.client.post(url, data).status_code, 404)
+        for field in ('expira_em', 'revogado_em'):
+            other, token = ConviteGestor.emitir('outro@example.test')
+            ConviteGestor.objects.filter(pk=other.pk).update(**{field: timezone.now() - timedelta(seconds=1)})
+            self.assertEqual(self.client.get(reverse('aceitar_convite_gestor', args=[token])).status_code, 404)
+        _, token = ConviteGestor.emitir('primeiro@example.test')
+        data.update(username='gestor-empresa-nova', razao_social='Empresa Nova', subdominio='empresa-nova')
+        self.assertRedirects(self.client.post(reverse('aceitar_convite_gestor', args=[token]), data), reverse('login'))
+        self.assertEqual(Usuario.objects.get(username='gestor-empresa-nova').empresa.subdominio, 'empresa-nova')
+
+    def test_task_inventory_uses_server_order_and_requires_approved_delivery(self):
+        now = timezone.now()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=self.manager.empresa, status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+            data_inicio_evento=now.date(), data_fim_evento=now.date(),
+        )
+        task = NotificacaoInterna.objects.create(
+            empresa=order.empresa, solicitacao=order, aceita_por=self.operator, aceita_em=now,
+            tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+        )
+        data = {
+            'id': str(uuid4()), 'tarefa_id': str(task.pk), 'etapa_locacao': 'DEVOLUCAO',
+            'data_hora_inicio': now.isoformat(), 'data_hora_fim': now.isoformat(),
+            'itens': [{'classe_codigo': 'gradil', 'qtd_detectada_ia': 2, 'qtd_confirmada_humano': 2}],
+        }
+        url = reverse('api_sincronizar')
+        api = APIClient()
+        api.force_authenticate(self.manager)
+        self.assertEqual(api.post(url, data, format='json').status_code, 404)
+        api.force_authenticate(self.operator)
+        self.assertEqual(api.post(url, data, format='json').status_code, 409)
+        data['etapa_locacao'] = 'ENTREGA'
+        self.assertEqual(api.post(url, data, format='json').status_code, 201)
+        self.assertEqual(api.post(url, data, format='json').status_code, 201)
+        inventory = Inventario.objects.get(pk=data['id'])
+        self.assertEqual((inventory.solicitacao_id, inventory.tarefa_id), (order.pk, task.pk))
+        self.client.force_login(self.manager)
+        self.client.post(reverse('inventario_auditar', args=[inventory.pk]), {
+            'acao': 'APROVAR', 'parecer': 'Conferido no local.',
+        })
+        order.refresh_from_db()
+        self.assertEqual(order.status_logistica, SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA)
+        data.update(id=str(uuid4()), etapa_locacao='DEVOLUCAO')
+        self.assertEqual(api.post(url, data, format='json').status_code, 201)
 
     @override_settings(WHATSAPP_WEBHOOK_ENABLED=False)
     def test_notifications_load_without_whatsapp(self):
@@ -249,7 +391,7 @@ class WebAdminFlowTests(TestCase):
         notice = NotificacaoInterna.objects.get(titulo='Entrega')
         self.assertEqual(notice.solicitacao, order)
         self.client.force_login(self.operator)
-        self.assertContains(self.client.get(reverse('central_notificacoes')), 'Cliente teste')
+        self.assertEqual(self.client.get(reverse('central_notificacoes')).status_code, 403)
 
         self.client.force_login(self.manager)
         data = {'acao': 'APROVAR', 'parecer': 'Conferido', 'solicitacao': order.pk}
@@ -289,6 +431,12 @@ class WebAdminFlowTests(TestCase):
         self.assertIn('Conferir entrega.', payload['text'])
         event = HistoricoEvento.objects.get(acao='EMAIL_ACEITO_PELO_PROVEDOR')
         self.assertEqual(event.payload['id_provedor'], 'test-email')
+        self.assertEqual(send.call_args.args[0].get_header('User-agent'), 'SIGA/1.0')
+        with patch('siga_core.notification_email.urlopen', side_effect=HTTPError(
+            'https://api.resend.com/emails', 403, 'Forbidden', None, BytesIO(),
+        )):
+            self.assertTrue(send_notification_email(notification, request))
+        self.assertEqual(HistoricoEvento.objects.get(acao='EMAIL_FALHA').payload['http_status'], 403)
 
     def test_open_task_is_claimed_once_and_notifies_creator(self):
         task = NotificacaoInterna.objects.create(
@@ -322,12 +470,47 @@ class WebAdminFlowTests(TestCase):
             send_customer_update(order, self.manager)
             send.assert_not_called()
             order.aceita_atualizacoes_email = True
+            send.return_value.__enter__.return_value = BytesIO(b'{"id":"test-customer-email"}')
             send_customer_update(order, self.manager)
             send.assert_called_once()
         payload = json.loads(send.call_args.args[0].data)
         self.assertEqual(payload['to'], ['cliente@example.com'])
         event = HistoricoEvento.objects.get(solicitacao_vinculada=order)
         self.assertEqual(event.canal, HistoricoEvento.CanalComunicacao.EMAIL)
+        self.assertEqual(event.acao, 'ATUALIZACAO_CLIENTE_ACEITA')
+        self.assertEqual(event.payload['id_provedor'], 'test-customer-email')
+
+    @override_settings(NOTIFICATION_PREVIEW=True, RESEND_API_KEY='test-key', SIGA_EMAIL_FROM='siga@example.com')
+    def test_notification_preview_captures_messages_without_sending_or_sharing(self):
+        self.manager.email = 'gestor@example.test'
+        self.manager.save(update_fields=['email'])
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=self.manager.empresa, email_solicitante='cliente@example.test',
+            telefone_whatsapp='65999999999', data_inicio_evento=today, data_fim_evento=today,
+            status_logistica=SolicitacaoInteresse.StatusLogistica.ENTREGA_CAMINHO,
+        )
+        client = Client()
+        client.force_login(self.manager)
+        url = reverse('central_notificacoes')
+        with patch('siga_core.notification_email.urlopen') as send:
+            send_customer_update(order, self.manager)
+            self.assertFalse(HistoricoEvento.objects.filter(acao='NOTIFICACAO_SIMULADA').exists())
+            order.aceita_atualizacoes_email = order.aceita_atualizacoes_whatsapp = True
+            send_customer_update(order, self.manager)
+            self.assertRedirects(client.post(url, {'acao': 'GERAR_DIGEST'}), url)
+            send.assert_not_called()
+        self.assertEqual(HistoricoEvento.objects.filter(acao='NOTIFICACAO_SIMULADA').count(), 3)
+        response = client.get(url)
+        for recipient in ('gestor@example.test', 'cliente@example.test', '5565999999999'):
+            self.assertContains(response, recipient)
+        client.force_login(self.other_manager)
+        self.assertNotContains(client.get(url), 'cliente@example.test')
+        client.force_login(self.operator)
+        self.assertEqual(client.get(url).status_code, 403)
+        client.force_login(self.manager)
+        with self.settings(NOTIFICATION_PREVIEW=False):
+            self.assertNotContains(client.get(url), 'Caixa de saída de teste')
 
     def test_asset_deletion_requires_manager_and_preserves_history(self):
         used = self.inventory.itens.get().classe_ativo
@@ -370,7 +553,9 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(session.get(reverse('dashboard')).status_code, 403)
         target = reverse('usuario_status', args=[contractor.pk])
         self.client.post(target, {'acao': 'ATIVAR'})
-        self.assertEqual(session.get(reverse('dashboard')).status_code, 200)
+        api.force_authenticate(Usuario.objects.get(pk=contractor.pk))
+        self.assertEqual(api.get(reverse('api_regras')).status_code, 200)
+        self.assertEqual(session.get(reverse('dashboard')).status_code, 403)
         self.client.post(target, {'acao': 'BLOQUEAR'})
         self.assertEqual(session.get(reverse('dashboard')).status_code, 403)
         self.client.post(reverse('usuario_inatividade'), {'dias': ''})

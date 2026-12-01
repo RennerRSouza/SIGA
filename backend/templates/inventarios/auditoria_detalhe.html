@@ -192,7 +192,7 @@
       <div class="card-body text-center p-4">
         {% for item in itens_com_foto %}
           <figure class="mb-3">
-            <img src="{{ item.foto.url }}" alt="Contagem de {{ item.classe_ativo.nome_classe }}" loading="lazy" class="img-fluid rounded border shadow-sm" style="max-height: 480px;">
+            <img src="{% url 'protected_media' item.foto.name %}" alt="Contagem de {{ item.classe_ativo.nome_classe }}" loading="lazy" class="img-fluid rounded border shadow-sm" style="max-height: 480px;">
             <figcaption class="mt-2">{{ item.classe_ativo.nome_classe }}</figcaption>
           </figure>
         {% empty %}
@@ -217,7 +217,7 @@
       <div class="card-body">
         <form method="post">
           {% csrf_token %}
-          {% if pedidos_locacao %}
+          {% if pedidos_locacao and not inventario.tarefa_id %}
           <div class="mb-3">
             <label for="pedido-auditoria" class="form-label">Vincular pedido aprovado</label>
             <select id="pedido-auditoria" name="solicitacao" class="form-select mb-2">

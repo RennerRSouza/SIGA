@@ -1,6 +1,6 @@
 from django.utils import timezone
 
-from .models import DispositivoMovel, Usuario
+from .models import DispositivoMovel, TipoOperador, Usuario
 
 
 def register_user_activity(user):
@@ -11,7 +11,10 @@ def register_user_activity(user):
 
 def web_access_denied(request):
     user = request.user
-    if not user.empresa_id or not user.status_ativo or not user.empresa.status_ativo:
+    if (
+        user.tipo_operador != TipoOperador.GESTOR or not user.is_active
+        or not user.status_ativo or not user.empresa_id or not user.empresa.status_ativo
+    ):
         return True
     if user.bloqueado_por_inatividade():
         return True

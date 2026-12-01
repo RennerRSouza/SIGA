@@ -5,6 +5,7 @@ from io import BytesIO
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
+from django.utils.text import slugify
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
 from .models import (
@@ -51,12 +52,13 @@ class ItemInventarioSyncSerializer(serializers.ModelSerializer):
 class InventarioSyncSerializer(serializers.ModelSerializer):
     itens = ItemInventarioSyncSerializer(many=True)
     id = serializers.UUIDField()  # Gerado no celular para idempotência
+    tarefa_id = serializers.UUIDField(required=False)
 
     class Meta:
         model = Inventario
         fields = [
             'id', 'data_hora_inicio', 'data_hora_fim',
-            'lat_long', 'itens'
+            'lat_long', 'itens', 'tarefa_id', 'etapa_locacao',
         ]
 
     def validate(self, attrs):
@@ -69,6 +71,8 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         empresa = usuario.empresa
         if not empresa:
             raise serializers.ValidationError("Usuário não está vinculado a nenhuma Empresa.")
+        if bool(attrs.get('tarefa_id')) != bool(attrs.get('etapa_locacao')):
+            raise serializers.ValidationError({'tarefa_id': 'Informe a tarefa e a etapa juntas.'})
 
         # Busca a regra operacional para o perfil do operador (Funcionário vs. Terceirizado)
         tipo_alvo = usuario.tipo_operador if usuario.tipo_operador in [TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO] else TipoOperador.FUNCIONARIO
@@ -91,13 +95,13 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         for item in itens_data:
             codigo = item.get('classe_codigo')
             # Valida se a classe pertence ao catálogo da Empresa
-            classe_ativo = ClasseAtivo.objects.filter(
-                empresa=empresa,
-                codigo_yolo__iexact=codigo
-            ).first() or ClasseAtivo.objects.filter(
-                empresa=empresa,
-                nome_classe__iexact=codigo
-            ).first()
+            catalogo = ClasseAtivo.objects.filter(empresa=empresa)
+            normalizado = slugify(codigo).replace('-', '_')
+            classe_ativo = (
+                catalogo.filter(codigo_yolo__iexact=codigo).first()
+                or catalogo.filter(codigo_yolo__iexact=normalizado).first()
+                or catalogo.filter(nome_classe__iexact=codigo).first()
+            )
 
             if not classe_ativo:
                 raise serializers.ValidationError(

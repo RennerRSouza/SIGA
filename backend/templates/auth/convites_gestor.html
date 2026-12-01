@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Convites de gestores | SIGA{% endblock %}
+{% block content %}
+<h1 class="h4">Convites de gestores</h1>
+<form method="post" class="mb-4">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <button class="btn btn-primary" type="submit">Gerar convite</button>
+</form>
+{% if link %}
+  <label class="form-label" for="convite-link">Compartilhe este link com o gestor convidado</label>
+  <input class="form-control mb-4" id="convite-link" value="{{ link }}" readonly>
+{% endif %}
+<ul class="list-group">
+{% for convite in convites %}
+  <li class="list-group-item d-flex flex-wrap justify-content-between align-items-center">
+    <span>{{ convite.email }} · {% if convite.usado_em %}Usado{% elif convite.revogado_em %}Revogado{% else %}Validade até {{ convite.expira_em|date:"d/m/Y H:i" }}{% endif %}</span>
+    {% if not convite.usado_em and not convite.revogado_em %}
+      <form method="post">{% csrf_token %}
+        <button class="btn btn-outline-danger btn-sm" name="revogar" value="{{ convite.pk }}">Revogar</button>
+      </form>
+    {% endif %}
+  </li>
+{% empty %}
+  <li class="list-group-item">Nenhum convite emitido.</li>
+{% endfor %}
+</ul>
+{% endblock %}

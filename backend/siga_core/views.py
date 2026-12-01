@@ -1,5 +1,6 @@
 import hashlib
 import uuid
+from collections.abc import Mapping
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
@@ -9,7 +10,7 @@ from django.http import Http404
 from django.contrib.auth import authenticate
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models import Case, When, Value, IntegerField, CharField, Q
 from django.db.models.functions import Cast
@@ -27,7 +28,7 @@ from rest_framework.exceptions import PermissionDenied as APIPermissionDenied, V
 from rest_framework.throttling import AnonRateThrottle
 
 from .forms import (
-    CadastroEmpresaForm, ClasseAtivoForm,
+    CadastroEmpresaForm, ClasseAtivoForm, ConviteGestorForm,
     RegraOperacionalForm, UsuarioCreateForm,
     ParametrosLocacaoForm, SolicitacaoInteresseForm, NotificacaoInternaForm
 )
@@ -36,7 +37,7 @@ from .models import (
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
     Funcionario, Terceirizado, TipoOperador,
     ParametrosLocacao, SolicitacaoInteresse, ItemSolicitacaoInteresse,
-    NotificacaoInterna, HistoricoEvento
+    NotificacaoInterna, HistoricoEvento, ConviteGestor
 )
 from .serializers import InventarioSyncSerializer
 from .notification_email import send_customer_update, send_notification_email
@@ -45,20 +46,13 @@ from .access import register_user_activity, web_access_denied
 from .forms import LimiteInatividadeForm
 
 
-class CompanyRequiredMixin(LoginRequiredMixin):
+class CompanyManagerMixin(LoginRequiredMixin):
     def dispatch(self, request, *args, **kwargs):
         user = request.user
         if user.is_authenticated:
             if web_access_denied(request):
                 raise PermissionDenied
             register_user_activity(user)
-        return super().dispatch(request, *args, **kwargs)
-
-
-class CompanyManagerMixin(CompanyRequiredMixin):
-    def dispatch(self, request, *args, **kwargs):
-        if request.user.is_authenticated and request.user.tipo_operador != TipoOperador.GESTOR:
-            raise PermissionDenied
         return super().dispatch(request, *args, **kwargs)
 
 
@@ -285,6 +279,14 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
     def post(self, request, *args, **kwargs):
         empresa = request.user.empresa
         dispositivo = self.device
+        try:
+            inventario_id = uuid.UUID(str(request.data.get('id'))) if isinstance(request.data, Mapping) else None
+        except (TypeError, ValueError):
+            inventario_id = None
+        if inventario_id:
+            existing = Inventario.objects.filter(pk=inventario_id).first()
+            if existing:
+                return self.resposta_reenvio(existing, request.user)
 
         serializer = InventarioSyncSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
@@ -301,6 +303,31 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
         # 3. Transação atômica e idempotente
         with transaction.atomic():
             inventario_id = validated_data['id']
+            tarefa = None
+            pedido = None
+            etapa = validated_data.get('etapa_locacao', '')
+            if tarefa_id := validated_data.get('tarefa_id'):
+                tarefa = get_object_or_404(
+                    NotificacaoInterna.objects.select_for_update(),
+                    pk=tarefa_id, empresa=empresa, aceita_por=request.user, aceita_em__isnull=False,
+                    tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+                )
+                pedido = get_object_or_404(
+                    SolicitacaoInteresse.objects.select_for_update(),
+                    pk=tarefa.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
+                )
+                existing = Inventario.objects.filter(pk=inventario_id).first()
+                if existing:
+                    return self.resposta_reenvio(existing, request.user)
+                etapas = pedido.inventarios_locacao.exclude(
+                    status_auditoria=Inventario.StatusAuditoria.REJEITADO,
+                ).values_list('etapa_locacao', 'status_auditoria')
+                if any(fase == etapa for fase, _ in etapas):
+                    return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
+                if etapa == Inventario.EtapaLocacao.DEVOLUCAO and (
+                    Inventario.EtapaLocacao.ENTREGA, Inventario.StatusAuditoria.APROVADO,
+                ) not in etapas:
+                    return Response({'error': 'A entrega precisa ser aprovada antes da retirada.'}, status=409)
 
             inventario, created = Inventario.objects.get_or_create(
                 id=inventario_id,
@@ -309,6 +336,7 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                     'usuario': request.user,
                     'dispositivo': dispositivo,
                     'regra_operacional': regra,
+                    'tarefa': tarefa, 'solicitacao': pedido, 'etapa_locacao': etapa,
                     'data_hora_inicio': validated_data['data_hora_inicio'],
                     'data_hora_fim': validated_data['data_hora_fim'],
                     'lat_long': validated_data.get('lat_long', ''),
@@ -318,11 +346,7 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
             if inventario.empresa_id != empresa.pk or inventario.usuario_id != request.user.pk:
                 raise Http404
             if not created:
-                return Response({
-                    'id': str(inventario.pk), 'status': inventario.status_auditoria,
-                    'message': 'Inventário já sincronizado.',
-                    'regra_operacional': mobile_policy(request.user, regra),
-                }, status=status.HTTP_201_CREATED)
+                return self.resposta_reenvio(inventario, request.user)
 
             item_ids = [
                 item.get('id') or uuid.uuid5(inventario_id, str(index))
@@ -374,6 +398,16 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
             status=status.HTTP_201_CREATED
         )
 
+    @staticmethod
+    def resposta_reenvio(inventario, usuario):
+        if inventario.empresa_id != usuario.empresa_id or inventario.usuario_id != usuario.pk:
+            raise Http404
+        return Response({
+            'id': str(inventario.pk), 'status': inventario.status_auditoria,
+            'message': 'Inventário já sincronizado.',
+            'regra_operacional': mobile_policy(usuario),
+        }, status=status.HTTP_201_CREATED)
+
 
 class CatalogoAtivosAPIView(MobileDeviceAPIView):
     def get(self, request):
@@ -391,18 +425,20 @@ class TarefasMobileAPIView(MobileDeviceAPIView):
         tasks = NotificacaoInterna.objects.filter(
             empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
         ).filter(
-            Q(destinatario=request.user) | Q(destinatario__isnull=True, aceita_em__isnull=True),
+            Q(aceita_por=request.user, aceita_em__isnull=False)
+            | (Q(aceita_em__isnull=True) & (Q(destinatario=request.user) | Q(destinatario__isnull=True))),
         ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')[:50]
         result = []
         for task in tasks:
             order = task.solicitacao
             result.append({
                 'id': task.pk, 'titulo': task.titulo, 'mensagem': task.mensagem,
-                'aberta': task.destinatario_id is None, 'aceita_em': task.aceita_em,
+                'aberta': task.destinatario_id is None and not task.aceita_em, 'aceita_em': task.aceita_em,
                 'solicitacao': {
                     'id': order.pk, 'cliente': order.nome_solicitante,
                     'endereco': order.endereco_evento, 'cep': order.cep_evento,
                     'inicio': order.data_inicio_evento, 'fim': order.data_fim_evento,
+                    'status_logistica': order.status_logistica,
                     'itens': [str(item) for item in order.itens.all()],
                 } if order else None,
             })
@@ -416,15 +452,15 @@ class AceitarTarefaMobileAPIView(MobileDeviceAPIView):
                 NotificacaoInterna.objects.select_for_update(),
                 pk=pk, empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
             )
+            if task.destinatario_id and task.destinatario_id != request.user.pk:
+                raise Http404
             if task.aceita_em:
                 if task.aceita_por_id == request.user.pk:
                     return Response({'id': task.pk, 'aceita_em': task.aceita_em})
                 return Response({'detail': 'Tarefa já aceita.'}, status=409)
-            if task.destinatario_id and task.destinatario_id != request.user.pk:
-                raise APIPermissionDenied('A tarefa está atribuída a outro operador.')
-            task.destinatario = task.aceita_por = request.user
+            task.aceita_por = request.user
             task.aceita_em = timezone.now()
-            task.save(update_fields=['destinatario', 'aceita_por', 'aceita_em'])
+            task.save(update_fields=['aceita_por', 'aceita_em'])
             HistoricoEvento.objects.create(
                 empresa=task.empresa, autor=request.user, solicitacao_vinculada=task.solicitacao,
                 tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
@@ -460,7 +496,10 @@ class SigaLoginView(auth_views.LoginView):
     def form_valid(self, form):
         usuario = form.get_user()
         empresa = getattr(usuario, 'empresa', None)
-        if not usuario.status_ativo or (empresa and not empresa.status_ativo):
+        if usuario.tipo_operador != TipoOperador.GESTOR:
+            form.add_error(None, 'O painel web é exclusivo para gestores. Use o aplicativo SIGA.')
+            return self.form_invalid(form)
+        if not usuario.status_ativo or not empresa or not empresa.status_ativo:
             form.add_error(None, 'Usuário ou empresa desativada.')
             return self.form_invalid(form)
         if usuario.bloqueado_por_inatividade():
@@ -528,16 +567,61 @@ class SigaLoginView(auth_views.LoginView):
 
 class CadastroEmpresaView(FormView):
     def dispatch(self, request, *args, **kwargs):
-        if not settings.PUBLIC_SIGNUP:
+        token = kwargs.get('token')
+        self.convite = None
+        if token:
+            self.convite = get_object_or_404(self.convites_validos(), token_hash=hashlib.sha256(token.encode()).hexdigest())
+        elif not settings.PUBLIC_SIGNUP:
             raise Http404
-        return super().dispatch(request, *args, **kwargs)
+        response = super().dispatch(request, *args, **kwargs)
+        if token:
+            response['Referrer-Policy'] = 'no-referrer'
+            response['Cache-Control'] = 'no-store'
+        return response
+
+    def convites_validos(self):
+        return self.convites_disponiveis().filter(Q(empresa__isnull=True) | Q(empresa__status_ativo=True))
+
+    @staticmethod
+    def convites_disponiveis():
+        return ConviteGestor.objects.filter(
+            usado_em__isnull=True, revogado_em__isnull=True, expira_em__gt=timezone.now(),
+        )
+
+    def get_form_kwargs(self):
+        return {**super().get_form_kwargs(), 'convite': self.convite}
+
+    def get_template_names(self):
+        if self.convite and self.convite.empresa_id:
+            return ['auth/cadastro_gestor.html']
+        return super().get_template_names()
 
     template_name = 'auth/cadastro_empresa.html'
     form_class = CadastroEmpresaForm
     success_url = reverse_lazy('login')
 
     def form_valid(self, form):
-        data = form.cleaned_data
+        try:
+            with transaction.atomic():
+                if self.convite:
+                    claimed = self.convites_disponiveis().filter(pk=self.convite.pk).update(usado_em=timezone.now())
+                    if not claimed:
+                        raise Http404
+                    if self.convite.empresa_id:
+                        self.convite.empresa = get_object_or_404(
+                            Empresa.objects.select_for_update(), pk=self.convite.empresa_id, status_ativo=True,
+                        )
+                self.cadastrar(form.cleaned_data)
+        except IntegrityError:
+            form.add_error(None, 'O usuário ou identificador já está em uso.')
+            return self.form_invalid(form)
+        return super().form_valid(form)
+
+    def cadastrar(self, data):
+        if self.convite and self.convite.empresa_id:
+            self.criar_gestor(self.convite.empresa, data)
+            messages.success(self.request, 'Conta de gestor cadastrada. Faça login para acessar o painel.')
+            return
         subdominio = data['subdominio']
         schema_name = subdominio.replace('-', '_')
 
@@ -549,16 +633,7 @@ class CadastroEmpresaView(FormView):
                 status_ativo=True,
             )
 
-            Usuario.objects.create_user(
-                username=data['username'],
-                email=data['email'],
-                password=data['password1'],
-                first_name=data['first_name'],
-                last_name=data['last_name'],
-                empresa=empresa,
-                tipo_operador=TipoOperador.GESTOR,
-                status_ativo=True,
-            )
+            self.criar_gestor(empresa, data)
 
             RegraOperacionalMobile.objects.create(
                 empresa=empresa,
@@ -594,13 +669,51 @@ class CadastroEmpresaView(FormView):
             self.request,
             f"Locadora '{empresa.razao_social}' cadastrada com sucesso! Faça login com o usuário criado para gerenciar seus ativos."
         )
-        return super().form_valid(form)
+
+    @staticmethod
+    def criar_gestor(empresa, data):
+        Usuario.objects.create_user(
+            username=data['username'], email=data['email'], password=data['password1'],
+            first_name=data['first_name'], last_name=data['last_name'],
+            empresa=empresa, tipo_operador=TipoOperador.GESTOR, status_ativo=True,
+        )
+
+
+class ConvitesGestorView(CompanyManagerMixin, View):
+    def get(self, request):
+        return self.render_page(request, ConviteGestorForm())
+
+    def render_page(self, request, form, link=None):
+        return render(request, 'auth/convites_gestor.html', {
+            'form': form, 'link': link,
+            'convites': ConviteGestor.objects.filter(empresa=request.user.empresa).order_by('-expira_em')[:50],
+        })
+
+    def post(self, request):
+        empresa = request.user.empresa
+        if invite_id := request.POST.get('revogar'):
+            if not invite_id.isascii() or not invite_id.isdecimal() or len(invite_id) > 19:
+                raise Http404
+            invite = get_object_or_404(ConviteGestor, empresa=empresa, pk=invite_id)
+            ConviteGestor.objects.filter(pk=invite.pk, usado_em__isnull=True, revogado_em__isnull=True).update(
+                revogado_em=timezone.now(),
+            )
+            return redirect('convites_gestor')
+        form = ConviteGestorForm(request.POST)
+        if not form.is_valid():
+            return self.render_page(request, form)
+        _, token = ConviteGestor.emitir(form.cleaned_data['email'], empresa=empresa, emissor=request.user)
+        response = self.render_page(request, ConviteGestorForm(), request.build_absolute_uri(
+            reverse('aceitar_convite_gestor', kwargs={'token': token}),
+        ))
+        response['Cache-Control'] = 'no-store'
+        return response
 
 
 # ==============================================================================
 # 3. DASHBOARD ANALÍTICO
 # ==============================================================================
-class DashboardView(CompanyRequiredMixin, TemplateView):
+class DashboardView(CompanyManagerMixin, TemplateView):
     template_name = 'core/dashboard.html'
 
     def get_context_data(self, **kwargs):
@@ -645,7 +758,7 @@ class DashboardView(CompanyRequiredMixin, TemplateView):
 # ==============================================================================
 # 4. MÓDULO DE INVENTÁRIOS E AUDITORIA (UC04)
 # ==============================================================================
-class InventarioListView(CompanyRequiredMixin, ListView):
+class InventarioListView(CompanyManagerMixin, ListView):
     model = Inventario
     template_name = 'inventarios/inventario_list.html'
     context_object_name = 'inventarios'
@@ -699,7 +812,7 @@ class InventarioListView(CompanyRequiredMixin, ListView):
         return context
 
 
-class AuditoriaInventarioView(CompanyRequiredMixin, View):
+class AuditoriaInventarioView(CompanyManagerMixin, View):
     template_name = 'inventarios/auditoria_detalhe.html'
 
     def get_object(self, inventario_id):
@@ -752,11 +865,15 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
                 Inventario.StatusAuditoria.APROVADO if acao == 'APROVAR'
                 else Inventario.StatusAuditoria.REJEITADO
             )
-            pedido_id = request.POST.get('solicitacao')
-            etapa = request.POST.get('etapa_locacao')
+            if inventario.tarefa_id:
+                pedido_id = inventario.solicitacao_id if acao == 'APROVAR' else None
+                etapa = inventario.etapa_locacao if acao == 'APROVAR' else None
+            else:
+                pedido_id = request.POST.get('solicitacao')
+                etapa = request.POST.get('etapa_locacao')
             if pedido_id or etapa:
                 try:
-                    pedido_pk = uuid.UUID(pedido_id or '')
+                    pedido_pk = uuid.UUID(str(pedido_id or ''))
                 except ValueError:
                     pedido_pk = None
                 pedido = SolicitacaoInteresse.objects.select_for_update().filter(
@@ -821,7 +938,7 @@ class AuditoriaInventarioView(CompanyRequiredMixin, View):
 # ==============================================================================
 # 5. MÓDULO DE ATIVOS (UC03)
 # ==============================================================================
-class ClasseAtivoListView(CompanyRequiredMixin, ListView):
+class ClasseAtivoListView(CompanyManagerMixin, ListView):
     model = ClasseAtivo
     template_name = 'ativos/ativo_list.html'
     context_object_name = 'ativos'
@@ -897,7 +1014,7 @@ class LimiteInatividadeView(CompanyManagerMixin, View):
 # ==============================================================================
 # 6. MÓDULO DE USUÁRIOS E EQUIPE (UC01)
 # ==============================================================================
-class UsuarioListView(CompanyRequiredMixin, ListView):
+class UsuarioListView(CompanyManagerMixin, ListView):
     model = Usuario
     template_name = 'usuarios/usuario_list.html'
     context_object_name = 'usuarios'
@@ -1031,7 +1148,7 @@ class RegraOperacionalView(CompanyManagerMixin, View):
 # ==============================================================================
 # 8. MÓDULO DE DISPOSITIVOS MÓVEIS (UC05)
 # ==============================================================================
-class DispositivoListView(CompanyRequiredMixin, ListView):
+class DispositivoListView(CompanyManagerMixin, ListView):
     model = DispositivoMovel
     template_name = 'dispositivos/dispositivo_list.html'
     context_object_name = 'dispositivos'
@@ -1200,7 +1317,7 @@ class PortalVitrinePublicaView(View):
         })
 
 
-class SolicitacaoListView(CompanyRequiredMixin, ListView):
+class SolicitacaoListView(CompanyManagerMixin, ListView):
     """Painel do Gestor com a esteira de Manifestações de Interesse (RFQ) e parâmetros da vitrine."""
     model = SolicitacaoInteresse
     template_name = 'solicitacoes/solicitacao_list.html'
@@ -1347,7 +1464,7 @@ class SolicitacaoTriagemUpdateView(CompanyManagerMixin, View):
 # ==============================================================================
 # 10. PILAR 2 & 4: CENTRAL DE NOTIFICAÇÕES, DIGEST EXECUTIVO E TRILHA DE AUDITORIA
 # ==============================================================================
-class CentralNotificacoesView(CompanyRequiredMixin, View):
+class CentralNotificacoesView(CompanyManagerMixin, View):
     """
     Exibe o Mural de Comunicados para a equipe, Alertas Críticos Anti-Ruído para o Diretor,
     disparo do Resumo Executivo Diário (Digest) e a Trilha Imutável de Eventos (Audit Trail).
@@ -1356,26 +1473,23 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
 
     def get(self, request, form=None):
         empresa = request.user.empresa
-        manager = request.user.tipo_operador == TipoOperador.GESTOR
         notifications = NotificacaoInterna.objects.filter(empresa=empresa).select_related(
             'destinatario', 'solicitacao', 'aceita_por',
         ).prefetch_related('solicitacao__itens__classe_ativo')
-        events = HistoricoEvento.objects.none()
-        if manager:
-            events = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor')[:40]
-        else:
-            notifications = notifications.filter(Q(destinatario=request.user) | Q(destinatario__isnull=True))
+        events = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor')[:40]
         return render(request, self.template_name, {
             'notificacoes': notifications[:30],
             'eventos': events,
+            'notificacoes_simuladas': (
+                HistoricoEvento.objects.filter(empresa=empresa, acao='NOTIFICACAO_SIMULADA')[:30]
+                if settings.NOTIFICATION_PREVIEW else None
+            ),
             'form': form if form is not None else NotificacaoInternaForm(empresa=empresa),
-            'gerencia_notificacoes': manager,
-            'whatsapp_webhook_enabled': manager and settings.WHATSAPP_WEBHOOK_ENABLED,
+            'gerencia_notificacoes': True,
+            'whatsapp_webhook_enabled': settings.WHATSAPP_WEBHOOK_ENABLED,
         })
 
     def post(self, request):
-        if request.user.tipo_operador != TipoOperador.GESTOR:
-            raise PermissionDenied
         empresa = request.user.empresa
         acao = request.POST.get('acao')
 
@@ -1433,6 +1547,11 @@ class CentralNotificacoesView(CompanyRequiredMixin, View):
             aviso = form.save(commit=False)
             aviso.empresa = empresa
             aviso.criada_por = request.user
+            if aviso.solicitacao_id and not SolicitacaoInteresse.objects.select_for_update().filter(
+                pk=aviso.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
+            ).first():
+                form.add_error('solicitacao', 'O pedido precisa estar aprovado para ser vinculado.')
+                return self.get(request, form=form)
             aviso.save()
             HistoricoEvento.objects.create(
                 empresa=empresa,

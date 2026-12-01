@@ -10,6 +10,7 @@
   </div>
   <div class="mt-2 mt-md-0">
     {% if user.tipo_operador == 'GESTOR' %}
+    <a href="{% url 'convites_gestor' %}" class="btn btn-outline-primary">Convites de gestores</a>
     <a href="{% url 'usuario_novo' %}" class="btn btn-primary shadow-sm">
       <i class="bi bi-person-plus"></i> Novo Usuário
     </a>

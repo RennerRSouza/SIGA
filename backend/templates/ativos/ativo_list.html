@@ -44,7 +44,7 @@
          data-categoria="{{ ativo.categoria|lower }}">
       <div class="card h-100 shadow-sm border-0">
         {% if ativo.imagem_referencia %}
-          <img src="{{ ativo.imagem_referencia.url }}" class="card-img-top" alt="{{ ativo.nome_classe }}" style="height: 180px; object-fit: cover;">
+          <img src="{% url 'protected_media' ativo.imagem_referencia.name %}" class="card-img-top" alt="{{ ativo.nome_classe }}" style="height: 180px; object-fit: cover;">
         {% else %}
           <div class="bg-light text-center py-5 rounded-top border-bottom">
             <i class="bi bi-box-seam text-secondary" style="font-size: 3rem;"></i>

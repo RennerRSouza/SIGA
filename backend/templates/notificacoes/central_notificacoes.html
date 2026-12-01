@@ -23,6 +23,26 @@
   {% endif %}
 </div>
 
+{% if notificacoes_simuladas is not None %}
+<section class="card mb-4" aria-labelledby="caixa-saida-teste">
+  <div class="card-body">
+    <h2 class="h5" id="caixa-saida-teste">Caixa de saída de teste</h2>
+    <p class="text-muted">Mensagens simuladas. Nenhum e-mail ou WhatsApp foi enviado.</p>
+    {% for envio in notificacoes_simuladas %}
+      <details class="border rounded p-2 mb-2">
+        <summary>
+          {{ envio.get_canal_display }} · {{ envio.payload.assunto }} · {{ envio.criado_em|date:"d/m/Y H:i" }}
+        </summary>
+        <p class="mt-2 mb-1"><strong>Destinatário</strong> {{ envio.payload.destinatario }}</p>
+        <div class="text-break">{{ envio.payload.mensagem|linebreaksbr }}</div>
+      </details>
+    {% empty %}
+      <p class="mb-0">Ainda não há mensagens de teste.</p>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
 <div class="row g-4 mb-4">
   <!-- Coluna Esquerda: Mural e Publicação de Comunicados -->
   <div class="col-lg-7">

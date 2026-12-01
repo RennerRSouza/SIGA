@@ -190,6 +190,7 @@ class Inventario(models.Model):
         related_name='inventarios_locacao',
     )
     etapa_locacao = models.CharField(max_length=12, choices=EtapaLocacao.choices, blank=True)
+    tarefa = models.ForeignKey('NotificacaoInterna', null=True, blank=True, on_delete=models.PROTECT)
     empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='inventarios')
     usuario = models.ForeignKey(Usuario, on_delete=models.PROTECT, related_name='inventarios')
     dispositivo = models.ForeignKey(DispositivoMovel, on_delete=models.SET_NULL, null=True, blank=True)
@@ -374,6 +375,29 @@ class NotificacaoInterna(models.Model):
 # ==============================================================================
 # PILAR 4: ARQUITETURA DE EVENTOS E HISTÓRICO IMUTÁVEL (AUDIT TRAIL)
 # ==============================================================================
+class ConviteGestor(models.Model):
+    email = models.EmailField()
+    token_hash = models.CharField(max_length=64, unique=True)
+    empresa = models.ForeignKey(Empresa, null=True, blank=True, on_delete=models.CASCADE)
+    emissor = models.ForeignKey(Usuario, null=True, blank=True, on_delete=models.SET_NULL)
+    expira_em = models.DateTimeField()
+    usado_em = models.DateTimeField(null=True, blank=True)
+    revogado_em = models.DateTimeField(null=True, blank=True)
+
+    @classmethod
+    def emitir(cls, email, *, empresa=None, emissor=None):
+        from hashlib import sha256
+        from secrets import token_urlsafe
+
+        token = token_urlsafe(32)
+        invite = cls.objects.create(
+            email=email.strip().lower(), empresa=empresa, emissor=emissor,
+            token_hash=sha256(token.encode()).hexdigest(),
+            expira_em=timezone.now() + timezone.timedelta(days=2),
+        )
+        return invite, token
+
+
 class HistoricoEvento(models.Model):
     class TipoOrigem(models.TextChoices):
         PORTAL_EXTERNO = 'PORTAL_EXTERNO', 'Portal Externo (Vitrine RFQ)'

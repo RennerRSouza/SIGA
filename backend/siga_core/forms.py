@@ -19,6 +19,10 @@ class LimiteInatividadeForm(forms.Form):
 # ==============================================================================
 # ONBOARDING (EMPRESA + GESTOR)
 # ==============================================================================
+class ConviteGestorForm(forms.Form):
+    email = forms.EmailField(label='E-mail do novo gestor', widget=forms.EmailInput(attrs={'class': 'form-control'}))
+
+
 class CadastroEmpresaForm(forms.Form):
     razao_social = forms.CharField(max_length=255, label="Razão social")
     subdominio = forms.SlugField(
@@ -33,8 +37,14 @@ class CadastroEmpresaForm(forms.Form):
     password1 = forms.CharField(widget=forms.PasswordInput, label="Senha")
     password2 = forms.CharField(widget=forms.PasswordInput, label="Confirmar senha")
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, convite=None, **kwargs):
         super().__init__(*args, **kwargs)
+        if convite:
+            self.fields['email'].initial = convite.email
+            self.fields['email'].disabled = True
+            if convite.empresa_id:
+                del self.fields['razao_social']
+                del self.fields['subdominio']
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
 
@@ -76,11 +86,12 @@ class ClasseAtivoForm(forms.ModelForm):
     class Meta:
         model = ClasseAtivo
         fields = [
-            'nome_classe', 'categoria', 'descricao',
+            'nome_classe', 'codigo_yolo', 'categoria', 'descricao',
             'limite_minimo_itens', 'limite_maximo_itens', 'estoque_total', 'imagem_referencia'
         ]
         labels = {
             'nome_classe': 'Nome do Ativo',
+            'codigo_yolo': 'Código da classe no aplicativo (opcional)',
             'categoria': 'Categoria',
             'descricao': 'Descrição do Ativo (Opcional)',
             'limite_minimo_itens': 'Qtd. Mínima por Solicitação',
@@ -112,6 +123,14 @@ class ClasseAtivoForm(forms.ModelForm):
         ).exclude(pk=self.instance.pk).exists():
             raise forms.ValidationError('Já existe um ativo com esse nome no catálogo.')
         return name
+
+    def clean_codigo_yolo(self):
+        code = self.cleaned_data['codigo_yolo'].strip().lower()
+        if code and self.instance.empresa_id and ClasseAtivo.objects.filter(
+            empresa_id=self.instance.empresa_id, codigo_yolo__iexact=code,
+        ).exclude(pk=self.instance.pk).exists():
+            raise ValidationError('Já existe um ativo com esse código no catálogo.')
+        return code
 
 
 # ==============================================================================
@@ -170,7 +189,6 @@ class UsuarioCreateForm(forms.Form):
         choices=[
             (TipoOperador.FUNCIONARIO, 'Funcionário'),
             (TipoOperador.TERCEIRIZADO, 'Terceirizado'),
-            (TipoOperador.GESTOR, 'Gestor / Administrador'),
         ],
         label="Tipo de Operador / Perfil"
     )
@@ -339,4 +357,6 @@ class NotificacaoInternaForm(forms.ModelForm):
         data = super().clean()
         if data.get('tipo') != NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL and data.get('solicitacao'):
             self.add_error('solicitacao', 'Selecione uma tarefa de campo para vincular a solicitação.')
+        if data.get('destinatario') and data['destinatario'].bloqueado_por_inatividade():
+            self.add_error('destinatario', 'O destinatário está bloqueado por inatividade.')
         return data

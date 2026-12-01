@@ -16,7 +16,7 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: PUBLIC_SIGNUP
-        value: "true"
+        value: "false"
       - key: MOBILE_API_ENABLED
         value: "true"
       - key: DATABASE_URL

@@ -41,6 +41,13 @@
           </div>
 
           <div class="mb-3">
+            {{ form.codigo_yolo.label_tag }}
+            {{ form.codigo_yolo }}
+            {{ form.codigo_yolo.errors }}
+            <div class="form-text">Use o código da classe detectada pelo app, como gradil, black_fold_table, brown_fold_table ou table_joint.</div>
+          </div>
+
+          <div class="mb-3">
             <label for="{{ form.descricao.id_for_label }}" class="form-label fw-semibold">Descrição do Ativo (Opcional)</label>
             {{ form.descricao }}
             {% if form.descricao.errors %}

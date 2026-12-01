@@ -39,3 +39,15 @@ STORAGES = {
     'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
 }
 MEDIA_ROOT = Path(config('SIGA_MEDIA_ROOT', default=str(MEDIA_ROOT)))
+if media_bucket := config('SIGA_MEDIA_BUCKET', default=''):
+    STORAGES['default'] = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'bucket_name': media_bucket,
+            'region_name': config('SIGA_MEDIA_REGION', default='') or None,
+            'endpoint_url': config('SIGA_MEDIA_ENDPOINT', default='') or None,
+            'default_acl': None,
+            'file_overwrite': False,
+            'querystring_auth': True,
+        },
+    }

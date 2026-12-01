@@ -22,6 +22,7 @@ from siga_core.views import (
     # Auth & Dashboard
     SigaLoginView,
     CadastroEmpresaView,
+    ConvitesGestorView,
     DashboardView,
 
     # Inventários & Auditoria (UC04)
@@ -99,6 +100,8 @@ urlpatterns = [
     path('login/', SigaLoginView.as_view(), name='login'),
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
     path('cadastro-empresa/', CadastroEmpresaView.as_view(), name='cadastro_empresa'),
+    path('convites/aceitar/<slug:token>/', CadastroEmpresaView.as_view(), name='aceitar_convite_gestor'),
+    path('usuarios/convites/', ConvitesGestorView.as_view(), name='convites_gestor'),
 
     # 8. Django Admin Tradicional
     path('admin/', admin.site.urls),
