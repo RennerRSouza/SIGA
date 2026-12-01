@@ -2,11 +2,19 @@ from datetime import date, timedelta
 from django import forms
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
+from django.core.validators import StepValueValidator
 from .models import (
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
     Funcionario, Terceirizado, TipoOperador,
-    ParametrosLocacao, SolicitacaoInteresse, NotificacaoInterna, TarefaCampo
+    ParametrosLocacao, SolicitacaoInteresse, NotificacaoInterna
 )
+
+
+class LimiteInatividadeForm(forms.Form):
+    dias = forms.IntegerField(
+        min_value=1, max_value=3650, required=False, label='Dias de inatividade',
+        widget=forms.NumberInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Desativado'}),
+    )
 
 # ==============================================================================
 # ONBOARDING (EMPRESA + GESTOR)
@@ -69,7 +77,7 @@ class ClasseAtivoForm(forms.ModelForm):
         model = ClasseAtivo
         fields = [
             'nome_classe', 'categoria', 'descricao',
-            'limite_minimo_itens', 'limite_maximo_itens', 'imagem_referencia'
+            'limite_minimo_itens', 'limite_maximo_itens', 'estoque_total', 'imagem_referencia'
         ]
         labels = {
             'nome_classe': 'Nome do Ativo',
@@ -88,6 +96,23 @@ class ClasseAtivoForm(forms.ModelForm):
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
 
+    def clean_imagem_referencia(self):
+        image = self.cleaned_data.get('imagem_referencia')
+        if getattr(image, 'image', None):
+            if image.size > 5 * 1024 * 1024:
+                raise forms.ValidationError('A imagem deve ter até 5 MB.')
+            if image.image.format not in {'JPEG', 'PNG', 'GIF', 'WEBP'}:
+                raise forms.ValidationError('Envie uma imagem JPEG, PNG, GIF ou WebP.')
+        return image
+
+    def clean_nome_classe(self):
+        name = self.cleaned_data['nome_classe']
+        if self.instance.empresa_id and ClasseAtivo.objects.filter(
+            empresa_id=self.instance.empresa_id, nome_classe__iexact=name,
+        ).exclude(pk=self.instance.pk).exists():
+            raise forms.ValidationError('Já existe um ativo com esse nome no catálogo.')
+        return name
+
 
 # ==============================================================================
 # REGRAS OPERACIONAIS MOBILE (UC02 / UML RegraOperacionalForm)
@@ -99,6 +124,7 @@ class RegraOperacionalForm(forms.ModelForm):
             'tolerancia_erro_ia_pct',
             'limite_edicao_manual_pct',
             'exige_justificativa',
+            'limite_horario_ativo',
             'horario_inicio',
             'horario_fim',
         ]
@@ -106,12 +132,24 @@ class RegraOperacionalForm(forms.ModelForm):
             'tolerancia_erro_ia_pct': 'Margem para Auditoria (%)',
             'limite_edicao_manual_pct': 'Limite Máximo de Edição Manual (%)',
             'exige_justificativa': 'Exigir Justificativa em Divergências',
+            'limite_horario_ativo': 'Aplicar limite de horário',
             'horario_inicio': 'Horário Inicial Permitido',
             'horario_fim': 'Horário Limite',
+        }
+        widgets = {
+            'horario_inicio': forms.TimeInput(format='%H:%M', attrs={'type': 'time', 'step': '60'}),
+            'horario_fim': forms.TimeInput(format='%H:%M', attrs={'type': 'time', 'step': '60'}),
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        for name in ('tolerancia_erro_ia_pct', 'limite_edicao_manual_pct'):
+            field = self.fields[name]
+            field.validators.append(StepValueValidator(1, message='Informe um percentual inteiro.'))
+            field.widget.attrs['step'] = 1
+            value = self.initial.get(name)
+            if value is not None and value == int(value):
+                self.initial[name] = int(value)
         for name, field in self.fields.items():
             if not isinstance(field.widget, forms.CheckboxInput):
                 field.widget.attrs.setdefault('class', 'form-control')
@@ -151,6 +189,8 @@ class UsuarioCreateForm(forms.Form):
     dias_acesso_ano = forms.IntegerField(
         required=False,
         initial=365,
+        min_value=1,
+        max_value=366,
         label="Limite de Dias de Acesso / Ano"
     )
     data_fim_contrato = forms.DateField(
@@ -169,6 +209,29 @@ class UsuarioCreateForm(forms.Form):
         if Usuario.objects.filter(username__iexact=u).exists():
             raise ValidationError("Este nome de usuário já está em uso.")
         return u
+
+    def clean(self):
+        data = super().clean()
+        password = data.get('password')
+        if password:
+            try:
+                validate_password(password, user=Usuario(
+                    username=data.get('username', ''),
+                    first_name=data.get('first_name', ''),
+                    last_name=data.get('last_name', ''),
+                    email=data.get('email', ''),
+                ))
+            except ValidationError as error:
+                self.add_error('password', error)
+        if data.get('tipo_operador') == TipoOperador.FUNCIONARIO and data.get('username'):
+            matricula = data.get('matricula') or f"MAT-{data['username']}"
+            if len(matricula) > 50:
+                self.add_error('matricula', 'Informe uma matrícula de até 50 caracteres.')
+            elif Funcionario.objects.filter(matricula=matricula).exists():
+                self.add_error('matricula', 'Esta matrícula já está em uso.')
+            else:
+                data['matricula'] = matricula
+        return data
 
 # ==============================================================================
 # PILAR 1: VITRINE PARAMETRIZADA & MANIFESTAÇÃO DE INTERESSE (RFQ)
@@ -199,13 +262,16 @@ class SolicitacaoInteresseForm(forms.ModelForm):
         fields = [
             'nome_solicitante', 'documento', 'telefone_whatsapp', 'email_solicitante',
             'cep_evento', 'endereco_evento', 'localizacao',
-            'data_inicio_evento', 'data_fim_evento', 'observacoes_cliente'
+            'data_inicio_evento', 'data_fim_evento', 'observacoes_cliente',
+            'aceita_atualizacoes_email', 'aceita_atualizacoes_whatsapp',
         ]
         widgets = {
             'data_inicio_evento': forms.DateInput(attrs={'type': 'date'}),
             'data_fim_evento': forms.DateInput(attrs={'type': 'date'}),
             'localizacao': forms.TextInput(attrs={'placeholder': 'link do Google Maps e ponto de referência'}),
             'observacoes_cliente': forms.Textarea(attrs={'rows': 3, 'placeholder': 'Horário desejado de montagem, restrições de acesso ao local, etc.'}),
+            'aceita_atualizacoes_email': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
+            'aceita_atualizacoes_whatsapp': forms.CheckboxInput(attrs={'class': 'form-check-input', 'role': 'switch'}),
         }
 
     def __init__(self, *args, empresa=None, **kwargs):
@@ -243,10 +309,11 @@ class SolicitacaoInteresseForm(forms.ModelForm):
 class NotificacaoInternaForm(forms.ModelForm):
     class Meta:
         model = NotificacaoInterna
-        fields = ['destinatario', 'tipo', 'titulo', 'mensagem']
+        fields = ['destinatario', 'tipo', 'solicitacao', 'titulo', 'mensagem']
         labels = {
             'destinatario': 'Destinatário (Vazio = Mural Geral da Equipe)',
             'tipo': 'Categoria do Aviso',
+            'solicitacao': 'Solicitação aprovada (opcional)',
             'titulo': 'Título do Comunicado / Tarefa',
             'mensagem': 'Conteúdo da Mensagem',
         }
@@ -256,38 +323,20 @@ class NotificacaoInternaForm(forms.ModelForm):
 
     def __init__(self, *args, empresa=None, **kwargs):
         super().__init__(*args, **kwargs)
-        if empresa:
-            self.fields['destinatario'].queryset = Usuario.objects.filter(empresa=empresa, status_ativo=True)
+        self.fields['destinatario'].queryset = Usuario.objects.filter(
+            empresa=empresa, status_ativo=True, is_active=True,
+        )
+        self.fields['solicitacao'].queryset = SolicitacaoInteresse.objects.filter(
+            empresa=empresa, status__in=(
+                SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+                SolicitacaoInteresse.StatusEsteira.PROPOSTA_ENVIADA,
+            ),
+        )
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
 
-
-class TarefaCampoForm(forms.ModelForm):
-    class Meta:
-        model = TarefaCampo
-        fields = ['titulo', 'mensagem', 'destinatario', 'solicitacao']
-        labels = {
-            'titulo': 'Título da tarefa',
-            'mensagem': 'Instruções para a equipe de campo',
-            'destinatario': 'Responsável (vazio = disponível para a equipe)',
-            'solicitacao': 'Solicitação vinculada (opcional)',
-        }
-        widgets = {
-            'mensagem': forms.Textarea(attrs={'rows': 3}),
-        }
-
-    def __init__(self, *args, empresa=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.fields['destinatario'].required = False
-        self.fields['solicitacao'].required = False
-        if empresa:
-            self.fields['destinatario'].queryset = Usuario.objects.filter(
-                empresa=empresa,
-                status_ativo=True,
-                is_active=True,
-            ).order_by('first_name', 'username')
-            self.fields['solicitacao'].queryset = SolicitacaoInteresse.objects.filter(
-                empresa=empresa,
-            ).order_by('-criado_em')
-        for field in self.fields.values():
-            field.widget.attrs.setdefault('class', 'form-control')
+    def clean(self):
+        data = super().clean()
+        if data.get('tipo') != NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL and data.get('solicitacao'):
+            self.add_error('solicitacao', 'Selecione uma tarefa de campo para vincular a solicitação.')
+        return data

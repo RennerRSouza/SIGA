@@ -62,12 +62,12 @@ class Command(BaseCommand):
             }
         )
 
-        # Regra Terceirizado: mais rígida (5% edição máxima)
+        # Regra Terceirizado: 10% de edição máxima
         regra_terc, _ = RegraOperacionalMobile.objects.get_or_create(
             empresa=empresa,
             tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
             defaults={
-                "limite_edicao_manual_pct": Decimal("5.0"),
+                "limite_edicao_manual_pct": Decimal("10.0"),
                 "tolerancia_erro_ia_pct": Decimal("10.0"),
                 "exige_justificativa": True,
                 "versao": 1,

@@ -10,6 +10,9 @@
   </div>
 </div>
 
+{% url 'dispositivo_inatividade' as rota_inatividade %}
+{% include "inatividade_form.html" with descricao_inatividade="Bloqueio automático para aparelhos de funcionários e terceirizados." %}
+
 <div class="card shadow-sm border-0">
   <div class="card-body p-0">
     <div class="table-responsive">
@@ -64,7 +67,9 @@
                 {% endif %}
               </td>
               <td>
-                {% if d.status_autorizacao == 'AUTORIZADO' %}
+                {% if d.status_autorizacao == 'AUTORIZADO' and d.bloqueado_por_inatividade %}
+                  <span class="badge bg-warning text-dark">Bloqueado por inatividade</span>
+                {% elif d.status_autorizacao == 'AUTORIZADO' %}
                   <span class="badge bg-success">
                     <i class="bi bi-shield-check"></i> Autorizado
                   </span>
@@ -79,16 +84,17 @@
                 {% endif %}
               </td>
               <td class="text-end pe-3">
+                {% if user.tipo_operador == 'GESTOR' %}
                 <form method="post" action="{% url 'dispositivo_status' d.pk %}" class="d-inline">
                   {% csrf_token %}
-                  {% if d.status_autorizacao == 'AUTORIZADO' %}
+                  {% if d.status_autorizacao == 'AUTORIZADO' and not d.bloqueado_por_inatividade %}
                     <input type="hidden" name="acao" value="BLOQUEAR">
                     <button type="submit" class="btn btn-sm btn-outline-danger" title="Bloquear login e sincronizações deste aparelho">
                       <i class="bi bi-slash-circle"></i> Bloquear Aparelho
                     </button>
                   {% elif d.status_autorizacao == 'PENDENTE' %}
                     <button type="submit" name="acao" value="AUTORIZAR" class="btn btn-sm btn-success me-1" title="Aprovar homologação deste novo aparelho">
-                      <i class="bi bi-check-circle"></i> Homologar Aparelho
+                      <i class="bi bi-check-circle"></i> Homologar aparelho
                     </button>
                     <button type="submit" name="acao" value="BLOQUEAR" class="btn btn-sm btn-outline-danger" title="Recusar e bloquear este aparelho">
                       <i class="bi bi-slash-circle"></i> Bloquear
@@ -96,10 +102,11 @@
                   {% else %}
                     <input type="hidden" name="acao" value="AUTORIZAR">
                     <button type="submit" class="btn btn-sm btn-outline-success" title="Liberar login e sincronizações deste aparelho">
-                      <i class="bi bi-check-circle"></i> Homologar Aparelho
+                      <i class="bi bi-check-circle"></i> Liberar aparelho
                     </button>
                   {% endif %}
                 </form>
+                {% endif %}
               </td>
             </tr>
           {% empty %}

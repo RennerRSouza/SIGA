@@ -9,11 +9,16 @@
     <p class="text-muted mb-0">Controle de operadores do aplicativo móvel</p>
   </div>
   <div class="mt-2 mt-md-0">
+    {% if user.tipo_operador == 'GESTOR' %}
     <a href="{% url 'usuario_novo' %}" class="btn btn-primary shadow-sm">
       <i class="bi bi-person-plus"></i> Novo Usuário
     </a>
+    {% endif %}
   </div>
 </div>
+
+{% url 'usuario_inatividade' as rota_inatividade %}
+{% include "inatividade_form.html" with descricao_inatividade="Bloqueio automático apenas para usuários terceirizados." %}
 
 <!-- Filtros Rápidos por Perfil e Campo de Busca -->
 <div class="row g-2 mb-3 align-items-center">
@@ -92,23 +97,25 @@
                 {% endif %}
               </td>
               <td>
-                {% if u.status_ativo %}
-                  <span class="badge bg-success">Ativo</span>
+                {% if not u.status_ativo %}
+                  <span class="badge bg-danger">Bloqueado</span>
+                {% elif u.bloqueado_por_inatividade %}
+                  <span class="badge bg-warning text-dark">Bloqueado por inatividade</span>
                 {% else %}
-                  <span class="badge bg-danger">Inativo</span>
+                  <span class="badge bg-success">Ativo</span>
                 {% endif %}
               </td>
               <td class="text-end pe-3">
-                {% if u != user %}
+                {% if u != user and user.tipo_operador == 'GESTOR' %}
                   <form method="post" action="{% url 'usuario_status' u.pk %}" class="d-inline">
                     {% csrf_token %}
-                    {% if u.status_ativo %}
-                      <button type="submit" class="btn btn-sm btn-outline-danger" title="Desativar usuário">
-                        <i class="bi bi-person-x"></i> Desativar
+                    {% if u.status_ativo and not u.bloqueado_por_inatividade %}
+                      <button type="submit" name="acao" value="BLOQUEAR" class="btn btn-sm btn-outline-danger">
+                        <i class="bi bi-person-x"></i> Bloquear acesso
                       </button>
                     {% else %}
-                      <button type="submit" class="btn btn-sm btn-outline-success" title="Ativar usuário">
-                        <i class="bi bi-person-check"></i> Ativar
+                      <button type="submit" name="acao" value="ATIVAR" class="btn btn-sm btn-outline-success">
+                        <i class="bi bi-person-check"></i> Reativar acesso
                       </button>
                     {% endif %}
                   </form>

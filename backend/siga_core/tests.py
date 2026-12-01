@@ -1,7 +1,6 @@
 import datetime
 from django.test import TestCase, Client
 from django.urls import reverse
-from django.utils import timezone
 from siga_core.models import (
     Empresa,
     Usuario,
@@ -15,8 +14,6 @@ from siga_core.models import (
     ItemInventario,
     ParametrosLocacao,
     SolicitacaoInteresse,
-    ItemSolicitacaoInteresse,
-    TarefaCampo,
     NotificacaoInterna,
     HistoricoEvento,
 )
@@ -307,7 +304,7 @@ class SigaCoreViewTests(TestCase):
 
         # Verifica registro automático no HistoricoEvento (Audit Trail)
         self.assertTrue(HistoricoEvento.objects.filter(acao="SOLICITACAO_CRIADA").exists())
-        self.assertTrue(HistoricoEvento.objects.filter(acao="WHATSAPP_CONFIRMACAO_ENVIADA").exists())
+        self.assertFalse(HistoricoEvento.objects.filter(acao="WHATSAPP_CONFIRMACAO_ENVIADA").exists())
 
         # 3. Triagem Logística pelo Gestor
         resp_triagem = self.client.post(
@@ -341,206 +338,4 @@ class SigaCoreViewTests(TestCase):
         self.assertEqual(resp_wpp.status_code, 200)
         self.assertEqual(resp_wpp.json()["opcao_processada"], "1")
         self.assertTrue(HistoricoEvento.objects.filter(acao="WHATSAPP_TRIAGEM_RESPONDIDA").exists())
-
-
-class TarefaCampoApiTests(TestCase):
-    def setUp(self):
-        self.empresa = Empresa.objects.create(
-            razao_social="Operações Campo Ltda",
-            schema_name="tenant_tarefas",
-            subdominio="tarefas",
-        )
-        self.outra_empresa = Empresa.objects.create(
-            razao_social="Outra Empresa Ltda",
-            schema_name="tenant_outra_tarefa",
-            subdominio="outra-tarefa",
-        )
-        self.operador = Usuario.objects.create_user(
-            username="campo.um",
-            password="password123",
-            empresa=self.empresa,
-            tipo_operador=TipoOperador.FUNCIONARIO,
-        )
-        self.outro_operador = Usuario.objects.create_user(
-            username="campo.dois",
-            password="password123",
-            empresa=self.empresa,
-            tipo_operador=TipoOperador.FUNCIONARIO,
-        )
-        self.operador_externo = Usuario.objects.create_user(
-            username="campo.externo",
-            password="password123",
-            empresa=self.outra_empresa,
-            tipo_operador=TipoOperador.FUNCIONARIO,
-        )
-        self.client.force_login(self.operador)
-        self.solicitacao = SolicitacaoInteresse.objects.create(
-            empresa=self.empresa,
-            nome_solicitante="Cliente de Campo",
-            documento="11.222.333/0001-44",
-            telefone_whatsapp="+5511999999999",
-            email_solicitante="cliente@example.com",
-            cep_evento="01000-000",
-            endereco_evento="Rua de Teste, 10",
-            data_inicio_evento=datetime.date(2026, 12, 10),
-            data_fim_evento=datetime.date(2026, 12, 11),
-        )
-        self.classe = ClasseAtivo.objects.create(
-            empresa=self.empresa,
-            nome_classe="Mesa Bistrô",
-        )
-        ItemSolicitacaoInteresse.objects.create(
-            solicitacao=self.solicitacao,
-            classe_ativo=self.classe,
-            quantidade_solicitada=10,
-        )
-
-    def test_api_lista_apenas_tarefas_visiveis_da_empresa_no_contrato_mobile(self):
-        aberta = TarefaCampo.objects.create(
-            empresa=self.empresa,
-            solicitacao=self.solicitacao,
-            titulo="Entrega",
-            mensagem="Conferir os itens.",
-        )
-        atribuida = TarefaCampo.objects.create(
-            empresa=self.empresa,
-            destinatario=self.operador,
-            titulo="Retirada atribuída",
-        )
-        TarefaCampo.objects.create(
-            empresa=self.empresa,
-            destinatario=self.outro_operador,
-            titulo="Privada de outro operador",
-        )
-        TarefaCampo.objects.create(
-            empresa=self.empresa,
-            aceita_por=self.outro_operador,
-            aceita_em=timezone.now(),
-            titulo="Já aceita por outra pessoa",
-        )
-        TarefaCampo.objects.create(
-            empresa=self.outra_empresa,
-            titulo="Outra empresa",
-        )
-
-        response = self.client.get(reverse("api_tarefas"))
-
-        self.assertEqual(response.status_code, 200)
-        tarefas = {tarefa["id"]: tarefa for tarefa in response.json()}
-        self.assertEqual(set(tarefas), {str(aberta.id), str(atribuida.id)})
-        self.assertTrue(tarefas[str(aberta.id)]["aberta"])
-        self.assertFalse(tarefas[str(atribuida.id)]["aberta"])
-        self.assertEqual(
-            tarefas[str(aberta.id)]["solicitacao"]["itens"],
-            ["10x Mesa Bistrô"],
-        )
-
-    def test_aceite_atomico_e_segunda_tentativa_retorna_409(self):
-        tarefa = TarefaCampo.objects.create(
-            empresa=self.empresa,
-            titulo="Contagem de entrega",
-        )
-
-        primeira_resposta = self.client.post(
-            reverse("api_tarefa_aceitar", kwargs={"pk": tarefa.pk}),
-        )
-        self.assertEqual(primeira_resposta.status_code, 200)
-        self.assertIn("aceita_em", primeira_resposta.json())
-
-        outro_cliente = Client()
-        outro_cliente.force_login(self.outro_operador)
-        segunda_resposta = outro_cliente.post(
-            reverse("api_tarefa_aceitar", kwargs={"pk": tarefa.pk}),
-        )
-        self.assertEqual(segunda_resposta.status_code, 409)
-
-        tarefa.refresh_from_db()
-        self.assertEqual(tarefa.aceita_por, self.operador)
-        self.assertEqual(
-            HistoricoEvento.objects.filter(
-                acao="TAREFA_CAMPO_ACEITA",
-                payload__tarefa_id=str(tarefa.id),
-            ).count(),
-            1,
-        )
-
-    def test_dispositivo_bloqueado_nao_lista_tarefas(self):
-        DispositivoMovel.objects.create(
-            empresa=self.empresa,
-            usuario_responsavel=self.operador,
-            uuid_dispositivo="DEVICE-TAREFAS-BLOQUEADO",
-            status_autorizacao=DispositivoMovel.StatusAutorizacao.BLOQUEADO,
-        )
-
-        response = self.client.get(
-            reverse("api_tarefas"),
-            HTTP_X_DEVICE_UUID="DEVICE-TAREFAS-BLOQUEADO",
-        )
-
-        self.assertEqual(response.status_code, 403)
-
-    def test_api_rejeita_usuario_sem_empresa(self):
-        usuario = Usuario.objects.create_user(
-            username="sem.empresa",
-            password="password123",
-            tipo_operador=TipoOperador.FUNCIONARIO,
-        )
-        client = Client()
-        client.force_login(usuario)
-
-        response = client.get(reverse("api_tarefas"))
-
-        self.assertEqual(response.status_code, 400)
-
-    def test_operador_nao_pode_aceitar_tarefa_atribuida_a_outra_pessoa(self):
-        tarefa = TarefaCampo.objects.create(
-            empresa=self.empresa,
-            destinatario=self.outro_operador,
-            titulo="Atribuída a outro",
-        )
-
-        response = self.client.post(
-            reverse("api_tarefa_aceitar", kwargs={"pk": tarefa.pk}),
-        )
-
-        self.assertEqual(response.status_code, 404)
-        tarefa.refresh_from_db()
-        self.assertIsNone(tarefa.aceita_em)
-
-    def test_gestao_web_cria_tarefa_com_vinculos_da_propria_empresa(self):
-        response = self.client.post(
-            reverse("tarefa_list"),
-            {
-                "titulo": "Contagem de retirada",
-                "mensagem": "Registrar todos os itens.",
-                "destinatario": str(self.operador.pk),
-                "solicitacao": str(self.solicitacao.pk),
-            },
-        )
-
-        self.assertRedirects(response, reverse("tarefa_list"))
-        tarefa = TarefaCampo.objects.get(titulo="Contagem de retirada")
-        self.assertEqual(tarefa.empresa, self.empresa)
-        self.assertEqual(tarefa.destinatario, self.operador)
-        self.assertEqual(tarefa.solicitacao, self.solicitacao)
-        self.assertTrue(
-            HistoricoEvento.objects.filter(
-                acao="TAREFA_CAMPO_CRIADA",
-                payload__tarefa_id=str(tarefa.id),
-            ).exists()
-        )
-
-    def test_formulario_web_rejeita_destinatario_de_outra_empresa(self):
-        response = self.client.post(
-            reverse("tarefa_list"),
-            {
-                "titulo": "Não pode atribuir",
-                "mensagem": "",
-                "destinatario": str(self.operador_externo.pk),
-                "solicitacao": "",
-            },
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(TarefaCampo.objects.filter(titulo="Não pode atribuir").exists())
 

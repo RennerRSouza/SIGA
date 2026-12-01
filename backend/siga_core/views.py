@@ -3,12 +3,18 @@ import uuid
 from decimal import Decimal
 from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
+from django.conf import settings
+from django.core.exceptions import PermissionDenied
+from django.http import Http404
 from django.contrib.auth import authenticate
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
-from django.db.models import Case, When, Value, IntegerField, Q
+from django.db.models.deletion import ProtectedError
+from django.db.models import Case, When, Value, IntegerField, CharField, Q
+from django.db.models.functions import Cast
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from django.urls import reverse_lazy, reverse
 from django.views import View
 from django.views.generic import FormView, TemplateView, ListView, CreateView, UpdateView
@@ -17,23 +23,46 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.exceptions import PermissionDenied as APIPermissionDenied, ValidationError as APIValidationError
+from rest_framework.throttling import AnonRateThrottle
 
 from .forms import (
     CadastroEmpresaForm, ClasseAtivoForm,
     RegraOperacionalForm, UsuarioCreateForm,
-    ParametrosLocacaoForm, SolicitacaoInteresseForm, NotificacaoInternaForm,
-    TarefaCampoForm
+    ParametrosLocacaoForm, SolicitacaoInteresseForm, NotificacaoInternaForm
 )
 from .models import (
     Inventario, ItemInventario, DispositivoMovel, LogAuditoria,
     Empresa, Usuario, ClasseAtivo, RegraOperacionalMobile,
     Funcionario, Terceirizado, TipoOperador,
     ParametrosLocacao, SolicitacaoInteresse, ItemSolicitacaoInteresse,
-    NotificacaoInterna, HistoricoEvento, TarefaCampo
+    NotificacaoInterna, HistoricoEvento
 )
 from .serializers import InventarioSyncSerializer
+from .notification_email import send_customer_update, send_notification_email
+from .stock import RESERVATION_STATES, annotate_stock, calculate_stock
+from .access import register_user_activity, web_access_denied
+from .forms import LimiteInatividadeForm
 
 
+class CompanyRequiredMixin(LoginRequiredMixin):
+    def dispatch(self, request, *args, **kwargs):
+        user = request.user
+        if user.is_authenticated:
+            if web_access_denied(request):
+                raise PermissionDenied
+            register_user_activity(user)
+        return super().dispatch(request, *args, **kwargs)
+
+
+class CompanyManagerMixin(CompanyRequiredMixin):
+    def dispatch(self, request, *args, **kwargs):
+        if request.user.is_authenticated and request.user.tipo_operador != TipoOperador.GESTOR:
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
+
+
+@transaction.atomic
 def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     """
     Registra ou atualiza um DispositivoMovel vinculado ao usuário e à sua empresa:
@@ -46,15 +75,20 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     if not empresa or not device_uuid:
         return None, False
 
-    modelo_limpo = (device_model or '').strip() or 'Dispositivo Mobile/Web'
+    Usuario.objects.select_for_update().get(pk=usuario.pk)
+    modelo_limpo = (device_model or '').strip()[:100] or 'Dispositivo Mobile/Web'
     agora = timezone.now()
 
     dispositivo = DispositivoMovel.objects.filter(
-        empresa=empresa,
         uuid_dispositivo=device_uuid
     ).first()
 
     if dispositivo:
+        validar_vinculo_dispositivo(dispositivo, usuario)
+        if dispositivo.bloqueado_por_inatividade(usuario, empresa):
+            raise PermissionDenied('Dispositivo bloqueado por inatividade. Solicite a liberação ao gestor.')
+        if dispositivo.status_autorizacao != DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            return dispositivo, False
         campos_update = ['ultima_atuacao']
         dispositivo.ultima_atuacao = agora
         if not dispositivo.usuario_responsavel:
@@ -77,15 +111,98 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
         else DispositivoMovel.StatusAutorizacao.AUTORIZADO
     )
 
-    dispositivo = DispositivoMovel.objects.create(
-        empresa=empresa,
-        usuario_responsavel=usuario,
+    dispositivo, criado = DispositivoMovel.objects.get_or_create(
         uuid_dispositivo=device_uuid,
-        modelo=modelo_limpo,
-        status_autorizacao=status_inicial,
-        ultima_atuacao=agora,
+        defaults={
+            'empresa': empresa,
+            'usuario_responsavel': usuario,
+            'modelo': modelo_limpo,
+            'status_autorizacao': status_inicial,
+            'ultima_atuacao': agora,
+        },
     )
-    return dispositivo, True
+    validar_vinculo_dispositivo(dispositivo, usuario)
+    return dispositivo, criado
+
+
+def validar_vinculo_dispositivo(dispositivo, usuario):
+    if dispositivo.empresa_id != usuario.empresa_id or (
+        dispositivo.usuario_responsavel_id and dispositivo.usuario_responsavel_id != usuario.pk
+    ):
+        raise PermissionDenied('Dispositivo vinculado a outra conta.')
+
+
+def mobile_device(request, user=None, *, from_login=False):
+    user = user or request.user
+    if not user.status_ativo or not user.empresa_id or not user.empresa.status_ativo:
+        raise APIPermissionDenied('Usuário ou empresa desativada.')
+    if user.bloqueado_por_inatividade():
+        raise APIPermissionDenied('Usuário bloqueado por inatividade. Solicite a liberação ao gestor.')
+
+    device_id = request.headers.get('X-Device-UUID')
+    model = request.headers.get('X-Device-Model')
+    if from_login:
+        device_id = device_id or request.data.get('device_uuid')
+        model = model or request.data.get('device_model')
+    if device_id is None and not settings.MOBILE_DEVICE_REQUIRED:
+        register_user_activity(user)
+        return None
+    if not isinstance(device_id, str) or not 1 <= len(device_id.strip()) <= 100:
+        raise APIValidationError({'error': 'Informe um identificador de dispositivo válido.'})
+    if model is not None and not isinstance(model, str):
+        raise APIValidationError({'error': 'Modelo de dispositivo inválido.'})
+    try:
+        device, _ = registrar_e_verificar_dispositivo(user, device_id, model)
+    except PermissionDenied as error:
+        raise APIPermissionDenied(str(error)) from error
+    if device.status_autorizacao == DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+        register_user_activity(user)
+    return device
+
+
+def mobile_policy(user, rule=None):
+    profile = user.tipo_operador
+    if profile == TipoOperador.GESTOR:
+        profile = TipoOperador.FUNCIONARIO
+    if rule is None:
+        rule = RegraOperacionalMobile.objects.filter(
+            empresa_id=user.empresa_id, tipo_operador_alvo=profile,
+        ).first()
+    now = timezone.localtime().time()
+    start = rule.horario_inicio if rule and rule.limite_horario_ativo else None
+    end = rule.horario_fim if rule and rule.limite_horario_ativo else None
+    allowed = True
+    if start and end:
+        allowed = start <= now <= end if start <= end else now >= start or now <= end
+    return {
+        'tipo_operador_alvo': profile,
+        'limite_edicao_manual_pct': float(rule.limite_edicao_manual_pct) if rule else (
+            10.0 if profile == TipoOperador.TERCEIRIZADO else 20.0
+        ),
+        'tolerancia_erro_ia_pct': float(rule.tolerancia_erro_ia_pct) if rule else 10.0,
+        'exige_justificativa': rule.exige_justificativa if rule else True,
+        'bloquear_excesso_edicao': True,
+        'horario_inicio': start.strftime('%H:%M') if start else None,
+        'horario_fim': end.strftime('%H:%M') if end else None,
+        'versao': rule.versao if rule else 1,
+        'servidor_hora_local': now.strftime('%H:%M'),
+        'dentro_horario_permitido': allowed,
+    }
+
+
+class MobileLoginThrottle(AnonRateThrottle):
+    rate = '30/min'
+
+
+class MobileDeviceAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.device = mobile_device(request)
+        if self.device and self.device.status_autorizacao != DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            raise APIPermissionDenied('Dispositivo bloqueado ou pendente de homologação.')
+
 
 
 # ==============================================================================
@@ -99,6 +216,7 @@ class LoginMobileAPIView(APIView):
     """
     authentication_classes = []
     permission_classes = [AllowAny]
+    throttle_classes = [MobileLoginThrottle]
 
     def post(self, request, *args, **kwargs):
         username = request.data.get('username')
@@ -117,10 +235,7 @@ class LoginMobileAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        device_uuid = request.headers.get('X-Device-UUID') or request.data.get('device_uuid')
-        device_model = request.headers.get('X-Device-Model') or request.data.get('device_model', 'Smartphone Mobile')
-
-        dispositivo, criado = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+        dispositivo = mobile_device(request, usuario, from_login=True)
         if dispositivo:
             if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
                 return Response(
@@ -146,6 +261,7 @@ class LoginMobileAPIView(APIView):
                 "usuario": usuario.username,
                 "nome": usuario.get_full_name() or usuario.username,
                 "tipo_operador": usuario.tipo_operador,
+                "regra_operacional": mobile_policy(usuario),
                 "dispositivo": {
                     "uuid": dispositivo.uuid_dispositivo if dispositivo else None,
                     "modelo": dispositivo.modelo if dispositivo else None,
@@ -159,7 +275,7 @@ class LoginMobileAPIView(APIView):
         )
 
 
-class SincronizacaoAPIView(APIView):
+class SincronizacaoAPIView(MobileDeviceAPIView):
     """
     Endpoint de sincronização offline-first do App Mobile React Native.
     Recebe lote de inventário gerado localmente com contagens YOLO.
@@ -167,38 +283,14 @@ class SincronizacaoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            return Response(
-                {"error": "Usuário não vinculado a uma Empresa."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        empresa = request.user.empresa
+        dispositivo = self.device
 
-        # 1. Validação do Dispositivo via Header
-        device_uuid = request.headers.get('X-Device-UUID')
-        dispositivo = None
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        # 2. Validação dos dados e regras operacionais (10% IA + Justificativa)
         serializer = InventarioSyncSerializer(data=request.data, context={'request': request})
         if not serializer.is_valid():
             return Response(
-                {"error": "Violação de regra operacional", "detalhes": serializer.errors},
+                {"error": "Violação de regra operacional", "detalhes": serializer.errors,
+                 "regra_operacional": mobile_policy(request.user)},
                 status=status.HTTP_422_UNPROCESSABLE_ENTITY
             )
 
@@ -210,7 +302,7 @@ class SincronizacaoAPIView(APIView):
         with transaction.atomic():
             inventario_id = validated_data['id']
 
-            inventario, created = Inventario.objects.update_or_create(
+            inventario, created = Inventario.objects.get_or_create(
                 id=inventario_id,
                 defaults={
                     'empresa': empresa,
@@ -223,17 +315,32 @@ class SincronizacaoAPIView(APIView):
                     'status_auditoria': Inventario.StatusAuditoria.EM_ANALISE
                 }
             )
+            if inventario.empresa_id != empresa.pk or inventario.usuario_id != request.user.pk:
+                raise Http404
+            if not created:
+                return Response({
+                    'id': str(inventario.pk), 'status': inventario.status_auditoria,
+                    'message': 'Inventário já sincronizado.',
+                    'regra_operacional': mobile_policy(request.user, regra),
+                }, status=status.HTTP_201_CREATED)
+
+            item_ids = [
+                item.get('id') or uuid.uuid5(inventario_id, str(index))
+                for index, item in enumerate(itens_data)
+            ]
+            if len(item_ids) != len(set(item_ids)) or ItemInventario.objects.filter(pk__in=item_ids).exists():
+                transaction.set_rollback(True)
+                return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
 
             # Persiste os itens
             houve_divergencia = False
-            for item in itens_data:
+            for item, item_id in zip(itens_data, item_ids):
                 classe_ativo = item['classe_ativo_instancia']
-                item_id = item.get('id') or uuid.uuid4()
 
-                item_obj, _ = ItemInventario.objects.update_or_create(
+                item_obj, item_created = ItemInventario.objects.get_or_create(
                     id=item_id,
-                    inventario=inventario,
                     defaults={
+                        'inventario': inventario,
                         'classe_ativo': classe_ativo,
                         'qtd_detectada_ia': item.get('qtd_detectada_ia', 0),
                         'qtd_confirmada_humano': item.get('qtd_confirmada_humano', 0),
@@ -242,6 +349,9 @@ class SincronizacaoAPIView(APIView):
                         'foto': item.get('foto')
                     }
                 )
+                if not item_created:
+                    transaction.set_rollback(True)
+                    return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
 
                 tolerancia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
                 if item_obj.divergencia_percentual > tolerancia:
@@ -258,180 +368,79 @@ class SincronizacaoAPIView(APIView):
                 "id": str(inventario.id),
                 "status": inventario.status_auditoria,
                 "timestamp": timezone.now().isoformat(),
-                "message": "Inventário sincronizado com sucesso."
+                "message": "Inventário sincronizado com sucesso.",
+                "regra_operacional": mobile_policy(request.user, regra),
             },
             status=status.HTTP_201_CREATED
         )
 
 
-class CatalogoAtivosAPIView(APIView):
-    """
-    Endpoint para o Mobile baixar as classes de ativos homologadas pela empresa
-    (ex: Mesa Bistrô, Gradil) para orientar o modelo de IA local.
-    """
-    permission_classes = [IsAuthenticated]
-
+class CatalogoAtivosAPIView(MobileDeviceAPIView):
     def get(self, request):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            return Response([], status=status.HTTP_200_OK)
-
-        device_uuid = request.headers.get('X-Device-UUID')
-        if device_uuid:
-            dispositivo, _ = registrar_e_verificar_dispositivo(
-                request.user,
-                device_uuid,
-                request.headers.get('X-Device-Model', 'Desconhecido')
-            )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-                return Response(
-                    {"error": "Dispositivo bloqueado pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            if dispositivo and dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-                return Response(
-                    {"error": "Novo dispositivo pendente de homologação pela administração."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-        ativos = empresa.classes_ativos.all().values('id', 'nome_classe', 'codigo_yolo', 'categoria')
-        return Response(list(ativos), status=status.HTTP_200_OK)
+        assets = request.user.empresa.classes_ativos.values('id', 'nome_classe', 'codigo_yolo', 'categoria')
+        return Response(list(assets))
 
 
-def tarefa_mobile_payload(tarefa):
-    solicitacao = tarefa.solicitacao
-    dados_solicitacao = None
-    if solicitacao:
-        dados_solicitacao = {
-            'id': str(solicitacao.id),
-            'cliente': solicitacao.nome_solicitante,
-            'endereco': solicitacao.endereco_evento,
-            'cep': solicitacao.cep_evento,
-            'inicio': solicitacao.data_inicio_evento.isoformat(),
-            'fim': solicitacao.data_fim_evento.isoformat(),
-            'itens': [
-                f"{item.quantidade_solicitada}x {item.classe_ativo.nome_classe}"
-                for item in solicitacao.itens.all()
-            ],
-        }
-    return {
-        'id': str(tarefa.id),
-        'titulo': tarefa.titulo,
-        'mensagem': tarefa.mensagem,
-        'aberta': tarefa.aberta,
-        'aceita_em': tarefa.aceita_em.isoformat() if tarefa.aceita_em else None,
-        'solicitacao': dados_solicitacao,
-    }
-
-
-def validar_dispositivo_tarefa(request):
-    device_uuid = request.headers.get('X-Device-UUID')
-    if not device_uuid:
-        return None
-
-    dispositivo, _ = registrar_e_verificar_dispositivo(
-        request.user,
-        device_uuid,
-        request.headers.get('X-Device-Model', 'Desconhecido'),
-    )
-    if not dispositivo:
-        return Response(
-            {'detail': 'Não foi possível validar o dispositivo móvel.'},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
-        return Response(
-            {'detail': 'Dispositivo bloqueado pela administração.'},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-    if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.PENDENTE:
-        return Response(
-            {'detail': 'Dispositivo pendente de homologação pela administração.'},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-    return None
-
-
-class TarefasMobileAPIView(APIView):
-    permission_classes = [IsAuthenticated]
-
+class RegraOperacionalMobileAPIView(MobileDeviceAPIView):
     def get(self, request):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            return Response(
-                {'detail': 'Usuário não vinculado a uma Empresa.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        resposta_dispositivo = validar_dispositivo_tarefa(request)
-        if resposta_dispositivo:
-            return resposta_dispositivo
-
-        tarefas = (
-            TarefaCampo.objects.filter(empresa=empresa)
-            .filter(Q(destinatario__isnull=True) | Q(destinatario=request.user))
-            .filter(Q(aceita_por=request.user) | Q(aceita_em__isnull=True))
-            .select_related('solicitacao')
-            .prefetch_related('solicitacao__itens__classe_ativo')
-        )
-        return Response(
-            [tarefa_mobile_payload(tarefa) for tarefa in tarefas],
-            status=status.HTTP_200_OK,
-        )
+        return Response(mobile_policy(request.user))
 
 
-class AceitarTarefaMobileAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+class TarefasMobileAPIView(MobileDeviceAPIView):
+    def get(self, request):
+        tasks = NotificacaoInterna.objects.filter(
+            empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+        ).filter(
+            Q(destinatario=request.user) | Q(destinatario__isnull=True, aceita_em__isnull=True),
+        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')[:50]
+        result = []
+        for task in tasks:
+            order = task.solicitacao
+            result.append({
+                'id': task.pk, 'titulo': task.titulo, 'mensagem': task.mensagem,
+                'aberta': task.destinatario_id is None, 'aceita_em': task.aceita_em,
+                'solicitacao': {
+                    'id': order.pk, 'cliente': order.nome_solicitante,
+                    'endereco': order.endereco_evento, 'cep': order.cep_evento,
+                    'inicio': order.data_inicio_evento, 'fim': order.data_fim_evento,
+                    'itens': [str(item) for item in order.itens.all()],
+                } if order else None,
+            })
+        return Response(result)
 
+
+class AceitarTarefaMobileAPIView(MobileDeviceAPIView):
     def post(self, request, pk):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            return Response(
-                {'detail': 'Usuário não vinculado a uma Empresa.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        resposta_dispositivo = validar_dispositivo_tarefa(request)
-        if resposta_dispositivo:
-            return resposta_dispositivo
-
-        tarefa = (
-            TarefaCampo.objects.filter(empresa=empresa)
-            .filter(Q(destinatario__isnull=True) | Q(destinatario=request.user))
-            .filter(pk=pk)
-            .select_related('solicitacao')
-            .first()
-        )
-        if not tarefa:
-            return Response(
-                {'detail': 'Tarefa não encontrada.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        aceita_em = timezone.now()
         with transaction.atomic():
-            aceita = TarefaCampo.objects.filter(
-                pk=tarefa.pk,
-                aceita_em__isnull=True,
-                aceita_por__isnull=True,
-            ).update(aceita_por=request.user, aceita_em=aceita_em)
-            if not aceita:
-                return Response(
-                    {'detail': 'Outro operador já aceitou esta tarefa.'},
-                    status=status.HTTP_409_CONFLICT,
-                )
-            HistoricoEvento.objects.create(
-                empresa=empresa,
-                tipo_origem=HistoricoEvento.TipoOrigem.APP_MOBILE,
-                canal=HistoricoEvento.CanalComunicacao.INTERNO,
-                solicitacao_vinculada=tarefa.solicitacao,
-                autor=request.user,
-                acao='TAREFA_CAMPO_ACEITA',
-                payload={'tarefa_id': str(tarefa.id), 'titulo': tarefa.titulo},
+            task = get_object_or_404(
+                NotificacaoInterna.objects.select_for_update(),
+                pk=pk, empresa=request.user.empresa, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
             )
-
-        return Response(
-            {'aceita_em': aceita_em.isoformat()},
-            status=status.HTTP_200_OK,
-        )
+            if task.aceita_em:
+                if task.aceita_por_id == request.user.pk:
+                    return Response({'id': task.pk, 'aceita_em': task.aceita_em})
+                return Response({'detail': 'Tarefa já aceita.'}, status=409)
+            if task.destinatario_id and task.destinatario_id != request.user.pk:
+                raise APIPermissionDenied('A tarefa está atribuída a outro operador.')
+            task.destinatario = task.aceita_por = request.user
+            task.aceita_em = timezone.now()
+            task.save(update_fields=['destinatario', 'aceita_por', 'aceita_em'])
+            HistoricoEvento.objects.create(
+                empresa=task.empresa, autor=request.user, solicitacao_vinculada=task.solicitacao,
+                tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO, acao='TAREFA_ACEITA',
+                payload={'tarefa': str(task.pk)},
+            )
+            notice = None
+            if task.criada_por_id:
+                notice = NotificacaoInterna.objects.create(
+                    empresa=task.empresa, destinatario_id=task.criada_por_id,
+                    solicitacao=task.solicitacao, titulo='Tarefa aceita',
+                    mensagem=f'{request.user} aceitou a tarefa “{task.titulo}”.',
+                )
+        if notice:
+            send_notification_email(notice, request)
+        return Response({'id': task.pk, 'aceita_em': task.aceita_em})
 
 
 # ==============================================================================
@@ -445,10 +454,20 @@ class SigaLoginView(auth_views.LoginView):
     """
     template_name = 'auth/login.html'
 
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(public_signup=settings.PUBLIC_SIGNUP, **kwargs)
+
     def form_valid(self, form):
         usuario = form.get_user()
         empresa = getattr(usuario, 'empresa', None)
+        if not usuario.status_ativo or (empresa and not empresa.status_ativo):
+            form.add_error(None, 'Usuário ou empresa desativada.')
+            return self.form_invalid(form)
+        if usuario.bloqueado_por_inatividade():
+            form.add_error(None, 'Usuário bloqueado por inatividade. Solicite a liberação ao gestor.')
+            return self.form_invalid(form)
 
+        dispositivo = None
         if empresa:
             header_uuid = (self.request.headers.get('X-Device-UUID') or '').strip()
             post_uuid = (self.request.POST.get('device_uuid') or '').strip()
@@ -480,7 +499,11 @@ class SigaLoginView(auth_views.LoginView):
                 hash_curto = hashlib.sha256(f"{ua}:{ip}:{usuario.username}".encode()).hexdigest()[:8].upper()
                 device_uuid = f"WEB-{hash_curto}"
 
-            dispositivo, _ = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+            try:
+                dispositivo, _ = registrar_e_verificar_dispositivo(usuario, device_uuid, device_model)
+            except PermissionDenied as error:
+                form.add_error(None, str(error))
+                return self.form_invalid(form)
             if dispositivo:
                 if dispositivo.status_autorizacao == DispositivoMovel.StatusAutorizacao.BLOQUEADO:
                     form.add_error(
@@ -497,10 +520,18 @@ class SigaLoginView(auth_views.LoginView):
                     )
                     return self.form_invalid(form)
 
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        if dispositivo:
+            self.request.session['siga_dispositivo'] = str(dispositivo.pk)
+        return response
 
 
 class CadastroEmpresaView(FormView):
+    def dispatch(self, request, *args, **kwargs):
+        if not settings.PUBLIC_SIGNUP:
+            raise Http404
+        return super().dispatch(request, *args, **kwargs)
+
     template_name = 'auth/cadastro_empresa.html'
     form_class = CadastroEmpresaForm
     success_url = reverse_lazy('login')
@@ -540,7 +571,7 @@ class CadastroEmpresaView(FormView):
             RegraOperacionalMobile.objects.create(
                 empresa=empresa,
                 tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
-                limite_edicao_manual_pct=Decimal('5.0'),
+                limite_edicao_manual_pct=Decimal('10.0'),
                 tolerancia_erro_ia_pct=Decimal('10.0'),
                 exige_justificativa=True,
                 versao=1,
@@ -569,7 +600,7 @@ class CadastroEmpresaView(FormView):
 # ==============================================================================
 # 3. DASHBOARD ANALÍTICO
 # ==============================================================================
-class DashboardView(LoginRequiredMixin, TemplateView):
+class DashboardView(CompanyRequiredMixin, TemplateView):
     template_name = 'core/dashboard.html'
 
     def get_context_data(self, **kwargs):
@@ -614,7 +645,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
 # ==============================================================================
 # 4. MÓDULO DE INVENTÁRIOS E AUDITORIA (UC04)
 # ==============================================================================
-class InventarioListView(LoginRequiredMixin, ListView):
+class InventarioListView(CompanyRequiredMixin, ListView):
     model = Inventario
     template_name = 'inventarios/inventario_list.html'
     context_object_name = 'inventarios'
@@ -633,6 +664,27 @@ class InventarioListView(LoginRequiredMixin, ListView):
         if status_filtro and status_filtro in Inventario.StatusAuditoria.values:
             qs = qs.filter(status_auditoria=status_filtro)
 
+        search = self.request.GET.get('q', '').strip()[:100]
+        if search:
+            qs = qs.annotate(id_text=Cast('id', CharField())).filter(
+                Q(usuario__username__icontains=search)
+                | Q(usuario__first_name__icontains=search)
+                | Q(usuario__last_name__icontains=search)
+                | Q(dispositivo__modelo__icontains=search)
+                | Q(dispositivo__uuid_dispositivo__icontains=search)
+                | Q(id_text__icontains=search)
+                | Q(id_text__icontains=search.replace('-', '') or search)
+                | Q(itens__classe_ativo__nome_classe__icontains=search)
+            ).distinct()
+
+        for param, lookup in (('inicio', 'gte'), ('fim', 'lte')):
+            try:
+                date = parse_date(self.request.GET.get(param, ''))
+            except ValueError:
+                date = None
+            if date:
+                qs = qs.filter(**{f'data_hora_fim__date__{lookup}': date})
+
         return qs
 
     def get_context_data(self, **kwargs):
@@ -647,7 +699,7 @@ class InventarioListView(LoginRequiredMixin, ListView):
         return context
 
 
-class AuditoriaInventarioView(LoginRequiredMixin, View):
+class AuditoriaInventarioView(CompanyRequiredMixin, View):
     template_name = 'inventarios/auditoria_detalhe.html'
 
     def get_object(self, inventario_id):
@@ -667,24 +719,91 @@ class AuditoriaInventarioView(LoginRequiredMixin, View):
             'inventario': inventario,
             'itens': itens,
             'logs': logs,
+            'itens_com_foto': [item for item in itens if item.foto],
+            'pedidos_locacao': SolicitacaoInteresse.objects.filter(
+                empresa=request.user.empresa, status__in=RESERVATION_STATES,
+            ) if request.user.tipo_operador == TipoOperador.GESTOR else (),
+            'pode_auditar': request.user.tipo_operador == TipoOperador.GESTOR
+            and inventario.status_auditoria in (
+                Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE,
+            ),
         })
 
     def post(self, request, inventario_id):
-        inventario = self.get_object(inventario_id)
+        if request.user.tipo_operador != TipoOperador.GESTOR:
+            raise PermissionDenied
         acao = request.POST.get('acao')
         parecer = (request.POST.get('parecer') or '').strip()
-
-        if not parecer:
-            messages.error(request, "O parecer do auditor é obrigatório para registrar a avaliação.")
-            return redirect('inventario_auditar', inventario_id=inventario.id)
+        pedido = None
 
         with transaction.atomic():
+            inventario = get_object_or_404(
+                Inventario.objects.select_for_update(), pk=inventario_id, empresa=request.user.empresa,
+            )
+            if not parecer or acao not in {'APROVAR', 'REJEITAR'}:
+                messages.error(request, "Informe um parecer e selecione aprovação ou rejeição.")
+                return redirect('inventario_auditar', inventario_id=inventario_id)
+            if inventario.status_auditoria in (
+                Inventario.StatusAuditoria.APROVADO, Inventario.StatusAuditoria.REJEITADO,
+            ):
+                messages.info(request, 'Este inventário já tem um parecer definitivo.')
+                return redirect('inventario_auditar', inventario_id=inventario_id)
             novo_status = (
                 Inventario.StatusAuditoria.APROVADO if acao == 'APROVAR'
                 else Inventario.StatusAuditoria.REJEITADO
             )
+            pedido_id = request.POST.get('solicitacao')
+            etapa = request.POST.get('etapa_locacao')
+            if pedido_id or etapa:
+                try:
+                    pedido_pk = uuid.UUID(pedido_id or '')
+                except ValueError:
+                    pedido_pk = None
+                pedido = SolicitacaoInteresse.objects.select_for_update().filter(
+                    pk=pedido_pk, empresa=request.user.empresa, status__in=RESERVATION_STATES,
+                ).first()
+                if (
+                    not pedido or etapa not in Inventario.EtapaLocacao.values
+                    or novo_status != Inventario.StatusAuditoria.APROVADO
+                ):
+                    messages.error(request, 'Para vincular um pedido, selecione uma etapa e aprove o inventário.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                etapas = pedido.inventarios_locacao.filter(
+                    status_auditoria=Inventario.StatusAuditoria.APROVADO,
+                ).values_list('etapa_locacao', flat=True)
+                if etapa in etapas or (
+                    etapa == Inventario.EtapaLocacao.DEVOLUCAO and Inventario.EtapaLocacao.ENTREGA not in etapas
+                ):
+                    messages.error(request, 'A entrega deve ser registrada antes da retirada. Cada etapa aceita um inventário.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                quantidades = {}
+                for item in inventario.itens.all():
+                    quantidades[item.classe_ativo_id] = (
+                        quantidades.get(item.classe_ativo_id, 0) + item.qtd_confirmada_humano
+                    )
+                if any(
+                    quantidades.get(item.classe_ativo_id, 0) < item.quantidade_solicitada
+                    for item in pedido.itens.all()
+                ):
+                    messages.error(request, 'A contagem confirmada precisa cobrir todos os itens do pedido.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                inventario.solicitacao = pedido
+                inventario.etapa_locacao = etapa
+                pedido.status_logistica = (
+                    SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA
+                    if etapa == Inventario.EtapaLocacao.ENTREGA
+                    else SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA
+                )
+                pedido.save(update_fields=['status_logistica', 'atualizado_em'])
+                HistoricoEvento.objects.create(
+                    empresa=pedido.empresa, autor=request.user, solicitacao_vinculada=pedido,
+                    tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
+                    canal=HistoricoEvento.CanalComunicacao.INTERNO,
+                    acao='ETAPA_LOGISTICA_CONCLUIDA',
+                    payload={'status': pedido.status_logistica, 'inventario': str(inventario.pk)},
+                )
             inventario.status_auditoria = novo_status
-            inventario.save(update_fields=['status_auditoria'])
+            inventario.save(update_fields=['status_auditoria', 'solicitacao', 'etapa_locacao'])
 
             LogAuditoria.objects.create(
                 inventario=inventario,
@@ -692,6 +811,8 @@ class AuditoriaInventarioView(LoginRequiredMixin, View):
                 parecer=parecer
             )
 
+        if pedido:
+            send_customer_update(pedido, request.user)
         status_label = "aprovado" if novo_status == Inventario.StatusAuditoria.APROVADO else "rejeitado"
         messages.success(request, f"Inventário avaliado com sucesso! Status alterado para: {status_label.upper()}.")
         return redirect('inventario_auditar', inventario_id=inventario.id)
@@ -700,7 +821,7 @@ class AuditoriaInventarioView(LoginRequiredMixin, View):
 # ==============================================================================
 # 5. MÓDULO DE ATIVOS (UC03)
 # ==============================================================================
-class ClasseAtivoListView(LoginRequiredMixin, ListView):
+class ClasseAtivoListView(CompanyRequiredMixin, ListView):
     model = ClasseAtivo
     template_name = 'ativos/ativo_list.html'
     context_object_name = 'ativos'
@@ -709,20 +830,30 @@ class ClasseAtivoListView(LoginRequiredMixin, ListView):
         empresa = getattr(self.request.user, 'empresa', None)
         return ClasseAtivo.objects.filter(empresa=empresa).order_by('nome_classe') if empresa else ClasseAtivo.objects.none()
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        today = timezone.localdate()
+        annotate_stock(context['ativos'], self.request.user.empresa, today, today)
+        return context
 
-class ClasseAtivoCreateView(LoginRequiredMixin, CreateView):
+
+class ClasseAtivoCreateView(CompanyManagerMixin, CreateView):
     model = ClasseAtivo
     form_class = ClasseAtivoForm
     template_name = 'ativos/ativo_form.html'
     success_url = reverse_lazy('ativo_list')
 
+    def get_form_kwargs(self):
+        kwargs = super().get_form_kwargs()
+        kwargs['instance'] = ClasseAtivo(empresa=self.request.user.empresa)
+        return kwargs
+
     def form_valid(self, form):
-        form.instance.empresa = self.request.user.empresa
         messages.success(self.request, f"Ativo '{form.instance.nome_classe}' cadastrado com sucesso!")
         return super().form_valid(form)
 
 
-class ClasseAtivoUpdateView(LoginRequiredMixin, UpdateView):
+class ClasseAtivoUpdateView(CompanyManagerMixin, UpdateView):
     model = ClasseAtivo
     form_class = ClasseAtivoForm
     template_name = 'ativos/ativo_form.html'
@@ -733,10 +864,40 @@ class ClasseAtivoUpdateView(LoginRequiredMixin, UpdateView):
         return ClasseAtivo.objects.filter(empresa=empresa)
 
 
+class ClasseAtivoDeleteView(CompanyManagerMixin, View):
+    def get(self, request, pk):
+        asset = get_object_or_404(ClasseAtivo, pk=pk, empresa=request.user.empresa)
+        return render(request, 'ativos/ativo_confirm_delete.html', {'ativo': asset})
+
+    def post(self, request, pk):
+        asset = get_object_or_404(ClasseAtivo, pk=pk, empresa=request.user.empresa)
+        try:
+            asset.delete()
+        except ProtectedError:
+            messages.error(request, 'Este ativo está vinculado a inventários ou solicitações e precisa permanecer no histórico.')
+        else:
+            messages.success(request, 'Ativo excluído do catálogo.')
+        return redirect('ativo_list')
+
+
+class LimiteInatividadeView(CompanyManagerMixin, View):
+    campo = None
+    destino = None
+
+    def post(self, request):
+        form = LimiteInatividadeForm(request.POST)
+        if form.is_valid():
+            Empresa.objects.filter(pk=request.user.empresa_id).update(**{self.campo: form.cleaned_data['dias']})
+            messages.success(request, 'Regra de inatividade atualizada.')
+        else:
+            messages.error(request, form.errors['dias'][0])
+        return redirect(self.destino)
+
+
 # ==============================================================================
 # 6. MÓDULO DE USUÁRIOS E EQUIPE (UC01)
 # ==============================================================================
-class UsuarioListView(LoginRequiredMixin, ListView):
+class UsuarioListView(CompanyRequiredMixin, ListView):
     model = Usuario
     template_name = 'usuarios/usuario_list.html'
     context_object_name = 'usuarios'
@@ -746,11 +907,19 @@ class UsuarioListView(LoginRequiredMixin, ListView):
         if not empresa:
             return Usuario.objects.none()
         return Usuario.objects.filter(empresa=empresa).select_related(
-            'perfil_funcionario', 'perfil_terceirizado'
+            'perfil_funcionario', 'perfil_terceirizado', 'empresa',
         ).order_by('-date_joined')
 
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            regra_inatividade=LimiteInatividadeForm(initial={
+                'dias': self.request.user.empresa.dias_inatividade_terceirizado,
+            }),
+            **kwargs,
+        )
 
-class UsuarioCreateView(LoginRequiredMixin, FormView):
+
+class UsuarioCreateView(CompanyManagerMixin, FormView):
     template_name = 'usuarios/usuario_form.html'
     form_class = UsuarioCreateForm
     success_url = reverse_lazy('usuario_list')
@@ -774,7 +943,7 @@ class UsuarioCreateView(LoginRequiredMixin, FormView):
             if data['tipo_operador'] == TipoOperador.FUNCIONARIO:
                 Funcionario.objects.create(
                     usuario=user,
-                    matricula=data.get('matricula') or f"MAT-{user.username}",
+                    matricula=data['matricula'],
                     departamento=data.get('departamento', '')
                 )
             elif data['tipo_operador'] == TipoOperador.TERCEIRIZADO:
@@ -790,12 +959,20 @@ class UsuarioCreateView(LoginRequiredMixin, FormView):
         return super().form_valid(form)
 
 
-class UsuarioToggleStatusView(LoginRequiredMixin, View):
+class UsuarioToggleStatusView(CompanyManagerMixin, View):
     def post(self, request, pk):
         empresa = request.user.empresa
         user = get_object_or_404(Usuario, pk=pk, empresa=empresa)
-        user.status_ativo = not user.status_ativo
-        user.save(update_fields=['status_ativo'])
+        if user.pk == request.user.pk:
+            messages.error(request, 'Você não pode desativar a própria conta.')
+            return redirect('usuario_list')
+        action = request.POST.get('acao')
+        user.status_ativo = action == 'ATIVAR' if action in {'ATIVAR', 'BLOQUEAR'} else not user.status_ativo
+        fields = ['status_ativo']
+        if user.status_ativo:
+            user.ultima_atividade = timezone.now()
+            fields.append('ultima_atividade')
+        user.save(update_fields=fields)
         status_txt = "ativado" if user.status_ativo else "desativado"
         messages.info(request, f"Usuário '{user.username}' {status_txt}.")
         return redirect('usuario_list')
@@ -804,7 +981,7 @@ class UsuarioToggleStatusView(LoginRequiredMixin, View):
 # ==============================================================================
 # 7. MÓDULO DE REGRAS OPERACIONAIS (UC02)
 # ==============================================================================
-class RegraOperacionalView(LoginRequiredMixin, View):
+class RegraOperacionalView(CompanyManagerMixin, View):
     template_name = 'regras/regras_form.html'
 
     def get_regras(self, empresa):
@@ -814,7 +991,7 @@ class RegraOperacionalView(LoginRequiredMixin, View):
         )
         regra_terc, _ = RegraOperacionalMobile.objects.get_or_create(
             empresa=empresa, tipo_operador_alvo=TipoOperador.TERCEIRIZADO,
-            defaults={'limite_edicao_manual_pct': Decimal('5.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')}
+            defaults={'limite_edicao_manual_pct': Decimal('10.0'), 'tolerancia_erro_ia_pct': Decimal('10.0')}
         )
         return regra_func, regra_terc
 
@@ -854,7 +1031,7 @@ class RegraOperacionalView(LoginRequiredMixin, View):
 # ==============================================================================
 # 8. MÓDULO DE DISPOSITIVOS MÓVEIS (UC05)
 # ==============================================================================
-class DispositivoListView(LoginRequiredMixin, ListView):
+class DispositivoListView(CompanyRequiredMixin, ListView):
     model = DispositivoMovel
     template_name = 'dispositivos/dispositivo_list.html'
     context_object_name = 'dispositivos'
@@ -866,7 +1043,7 @@ class DispositivoListView(LoginRequiredMixin, ListView):
 
         return (
             DispositivoMovel.objects.filter(empresa=empresa)
-            .select_related('usuario_responsavel')
+            .select_related('usuario_responsavel', 'empresa')
             .annotate(
                 ordem_pendente=Case(
                     When(status_autorizacao=DispositivoMovel.StatusAutorizacao.PENDENTE, then=Value(0)),
@@ -877,8 +1054,16 @@ class DispositivoListView(LoginRequiredMixin, ListView):
             .order_by('ordem_pendente', '-ultima_atuacao')
         )
 
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            regra_inatividade=LimiteInatividadeForm(initial={
+                'dias': self.request.user.empresa.dias_inatividade_dispositivo,
+            }),
+            **kwargs,
+        )
 
-class DispositivoToggleStatusView(LoginRequiredMixin, View):
+
+class DispositivoToggleStatusView(CompanyManagerMixin, View):
     def post(self, request, pk):
         empresa = request.user.empresa
         disp = get_object_or_404(DispositivoMovel, pk=pk, empresa=empresa)
@@ -894,7 +1079,9 @@ class DispositivoToggleStatusView(LoginRequiredMixin, View):
             else:
                 disp.status_autorizacao = DispositivoMovel.StatusAutorizacao.AUTORIZADO
 
-        disp.save(update_fields=['status_autorizacao'])
+        if disp.status_autorizacao == DispositivoMovel.StatusAutorizacao.AUTORIZADO:
+            disp.reativado_em = timezone.now()
+        disp.save(update_fields=['status_autorizacao', 'reativado_em'])
         messages.info(request, f"Dispositivo '{disp.modelo or disp.uuid_dispositivo}' agora está {disp.status_autorizacao}.")
         return redirect('dispositivo_list')
 
@@ -914,14 +1101,27 @@ class PortalVitrinePublicaView(View):
         parametros, _ = ParametrosLocacao.objects.get_or_create(empresa=empresa)
         return empresa, parametros
 
+    def render_portal(self, request, empresa, ativos, context):
+        today = timezone.localdate()
+        dates = request.POST if request.method == 'POST' else request.GET
+        try:
+            start = parse_date(dates.get('data_inicio_evento', '')) or today
+            end = parse_date(dates.get('data_fim_evento', '')) or start
+        except ValueError:
+            start = end = today
+        annotate_stock(ativos, empresa, start, max(start, end))
+        return render(request, self.template_name, context)
+
     def get(self, request, subdominio):
         empresa, parametros = self.get_empresa_e_parametros(subdominio)
         ativos = ClasseAtivo.objects.filter(empresa=empresa).order_by('nome_classe')
         form = SolicitacaoInteresseForm(empresa=empresa, initial={
             'telefone_whatsapp': request.GET.get('wpp', ''),
             'nome_solicitante': request.GET.get('nome', ''),
+            'data_inicio_evento': request.GET.get('data_inicio_evento', ''),
+            'data_fim_evento': request.GET.get('data_fim_evento', ''),
         })
-        return render(request, self.template_name, {
+        return self.render_portal(request, empresa, ativos, {
             'empresa': empresa,
             'parametros': parametros,
             'ativos': ativos,
@@ -983,39 +1183,24 @@ class PortalVitrinePublicaView(View):
                     }
                 )
 
-                # Pilar 3: Simula disparo reativo de confirmação no WhatsApp e grava no Audit Trail
-                msg_reativa = (
-                    f"Olá {solicitacao.nome_solicitante}! Recebemos sua consulta para o evento em "
-                    f"{solicitacao.data_inicio_evento:%d/%m/%Y}. Nossa equipe logística está calculando "
-                    f"a viabilidade de rota e retornará em até 24h úteis."
-                )
-                HistoricoEvento.objects.create(
-                    empresa=empresa,
-                    tipo_origem=HistoricoEvento.TipoOrigem.WHATSAPP_BOT,
-                    canal=HistoricoEvento.CanalComunicacao.WHATSAPP,
-                    solicitacao_vinculada=solicitacao,
-                    acao='WHATSAPP_CONFIRMACAO_ENVIADA',
-                    payload={'telefone': solicitacao.telefone_whatsapp, 'mensagem': msg_reativa}
-                )
-
-            return render(request, self.template_name, {
+            return self.render_portal(request, empresa, ativos, {
                 'empresa': empresa,
                 'parametros': parametros,
                 'ativos': ativos,
                 'sucesso_solicitacao': solicitacao,
-                'msg_whatsapp_simulada': msg_reativa,
             })
 
-        return render(request, self.template_name, {
+        return self.render_portal(request, empresa, ativos, {
             'empresa': empresa,
             'parametros': parametros,
             'ativos': ativos,
             'form': form,
             'erro_itens': erro_itens,
+            'token_wpp': request.POST.get('token_wpp', ''),
         })
 
 
-class SolicitacaoListView(LoginRequiredMixin, ListView):
+class SolicitacaoListView(CompanyRequiredMixin, ListView):
     """Painel do Gestor com a esteira de Manifestações de Interesse (RFQ) e parâmetros da vitrine."""
     model = SolicitacaoInteresse
     template_name = 'solicitacoes/solicitacao_list.html'
@@ -1025,7 +1210,9 @@ class SolicitacaoListView(LoginRequiredMixin, ListView):
         empresa = getattr(self.request.user, 'empresa', None)
         if not empresa:
             return SolicitacaoInteresse.objects.none()
-        qs = SolicitacaoInteresse.objects.filter(empresa=empresa).prefetch_related('itens__classe_ativo')
+        qs = SolicitacaoInteresse.objects.filter(empresa=empresa).prefetch_related(
+            'itens__classe_ativo', 'inventarios_locacao',
+        )
         status_f = self.request.GET.get('status')
         if status_f and status_f in SolicitacaoInteresse.StatusEsteira.values:
             qs = qs.filter(status=status_f)
@@ -1062,18 +1249,46 @@ class SolicitacaoListView(LoginRequiredMixin, ListView):
         return redirect('solicitacao_list')
 
 
-class SolicitacaoTriagemUpdateView(LoginRequiredMixin, View):
+class SolicitacaoTriagemUpdateView(CompanyManagerMixin, View):
     """Avança ou cancela uma Solicitação de Interesse na esteira logística e grava no Audit Trail."""
     def post(self, request, pk):
         empresa = request.user.empresa
         solicitacao = get_object_or_404(SolicitacaoInteresse, pk=pk, empresa=empresa)
+        occurrence = request.POST.get('ocorrencia')
+        if occurrence:
+            return self.record_dispatch(request, solicitacao, occurrence)
         novo_status = request.POST.get('status')
         parecer = (request.POST.get('parecer_logistica') or '').strip()
         cliente_vip = request.POST.get('cliente_vip') == 'on'
 
         if novo_status in SolicitacaoInteresse.StatusEsteira.values:
-            status_anterior = solicitacao.status
             with transaction.atomic():
+                solicitacao = SolicitacaoInteresse.objects.select_for_update().get(pk=solicitacao.pk)
+                status_anterior = solicitacao.status
+                stages = set(solicitacao.inventarios_locacao.filter(
+                    status_auditoria=Inventario.StatusAuditoria.APROVADO,
+                ).values_list('etapa_locacao', flat=True))
+                if novo_status not in RESERVATION_STATES and Inventario.EtapaLocacao.ENTREGA in stages:
+                    messages.error(request, 'Um pedido com entrega registrada deve permanecer no histórico de locações.')
+                    return redirect('solicitacao_list')
+                if novo_status in RESERVATION_STATES and status_anterior not in RESERVATION_STATES:
+                    requested = {}
+                    for item in solicitacao.itens.all():
+                        requested[item.classe_ativo_id] = (
+                            requested.get(item.classe_ativo_id, 0) + item.quantidade_solicitada
+                        )
+                    assets = list(ClasseAtivo.objects.select_for_update().filter(
+                        empresa=empresa, pk__in=requested,
+                    ).order_by('pk'))
+                    availability = calculate_stock(
+                        assets, solicitacao.data_inicio_evento, solicitacao.data_fim_evento,
+                        company=empresa, exclude_order=solicitacao.pk,
+                    )
+                    for asset in assets:
+                        available, _ = availability[asset.pk]
+                        if available is not None and available < requested[asset.pk]:
+                            messages.error(request, f'Estoque insuficiente de {asset.nome_classe} para o período.')
+                            return redirect('solicitacao_list')
                 solicitacao.status = novo_status
                 solicitacao.parecer_logistica = parecer
                 solicitacao.cliente_vip = cliente_vip
@@ -1105,84 +1320,63 @@ class SolicitacaoTriagemUpdateView(LoginRequiredMixin, View):
             messages.success(request, f"Solicitação de '{solicitacao.nome_solicitante}' movida para {solicitacao.get_status_display()}.")
         return redirect('solicitacao_list')
 
-
-class TarefaCampoListView(LoginRequiredMixin, ListView):
-    model = TarefaCampo
-    template_name = 'tarefas/tarefa_list.html'
-    context_object_name = 'tarefas'
-
-    def get_queryset(self):
-        empresa = getattr(self.request.user, 'empresa', None)
-        if not empresa:
-            return TarefaCampo.objects.none()
-        return (
-            TarefaCampo.objects.filter(empresa=empresa)
-            .select_related('destinatario', 'criada_por', 'aceita_por', 'solicitacao')
-            .order_by('-criado_em')
-        )
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        empresa = getattr(self.request.user, 'empresa', None)
-        context['form'] = kwargs.get('form') or TarefaCampoForm(empresa=empresa)
-        return context
-
-    def post(self, request, *args, **kwargs):
-        empresa = getattr(request.user, 'empresa', None)
-        if not empresa:
-            messages.error(request, 'Usuário não vinculado a uma empresa.')
-            return redirect('tarefa_list')
-
-        form = TarefaCampoForm(request.POST, empresa=empresa)
-        if not form.is_valid():
-            self.object_list = self.get_queryset()
-            return self.render_to_response(self.get_context_data(form=form))
-
-        tarefa = form.save(commit=False)
-        tarefa.empresa = empresa
-        tarefa.criada_por = request.user
+    def record_dispatch(self, request, order, occurrence):
+        stages = SolicitacaoInteresse.StatusLogistica
+        transitions = {
+            stages.AGUARDANDO: stages.ENTREGA_CAMINHO,
+            stages.ENTREGA_REALIZADA: stages.RETIRADA_CAMINHO,
+        }
         with transaction.atomic():
-            tarefa.save()
+            order = SolicitacaoInteresse.objects.select_for_update().get(pk=order.pk)
+            if order.status not in RESERVATION_STATES or transitions.get(order.status_logistica) != occurrence:
+                messages.error(request, 'Esta etapa de deslocamento não está disponível.')
+                return redirect('solicitacao_list')
+            order.status_logistica = occurrence
+            order.save(update_fields=['status_logistica', 'atualizado_em'])
             HistoricoEvento.objects.create(
-                empresa=empresa,
+                empresa=order.empresa, solicitacao_vinculada=order, autor=request.user,
                 tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
                 canal=HistoricoEvento.CanalComunicacao.INTERNO,
-                solicitacao_vinculada=tarefa.solicitacao,
-                autor=request.user,
-                acao='TAREFA_CAMPO_CRIADA',
-                payload={
-                    'tarefa_id': str(tarefa.id),
-                    'titulo': tarefa.titulo,
-                    'destinatario_id': str(tarefa.destinatario_id) if tarefa.destinatario_id else None,
-                },
+                acao='DESLOCAMENTO_REGISTRADO', payload={'status': occurrence},
             )
-        messages.success(request, 'Tarefa de campo criada.')
-        return redirect('tarefa_list')
+        send_customer_update(order, request.user)
+        messages.success(request, order.get_status_logistica_display())
+        return redirect('solicitacao_list')
 
 
 # ==============================================================================
 # 10. PILAR 2 & 4: CENTRAL DE NOTIFICAÇÕES, DIGEST EXECUTIVO E TRILHA DE AUDITORIA
 # ==============================================================================
-class CentralNotificacoesView(LoginRequiredMixin, View):
+class CentralNotificacoesView(CompanyRequiredMixin, View):
     """
     Exibe o Mural de Comunicados para a equipe, Alertas Críticos Anti-Ruído para o Diretor,
     disparo do Resumo Executivo Diário (Digest) e a Trilha Imutável de Eventos (Audit Trail).
     """
     template_name = 'notificacoes/central_notificacoes.html'
 
-    def get(self, request):
-        empresa = getattr(request.user, 'empresa', None)
-        notificacoes = NotificacaoInterna.objects.filter(empresa=empresa).select_related('destinatario')[:30] if empresa else []
-        eventos = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor', 'solicitacao_vinculada')[:40] if empresa else []
-        form = NotificacaoInternaForm(empresa=empresa)
+    def get(self, request, form=None):
+        empresa = request.user.empresa
+        manager = request.user.tipo_operador == TipoOperador.GESTOR
+        notifications = NotificacaoInterna.objects.filter(empresa=empresa).select_related(
+            'destinatario', 'solicitacao', 'aceita_por',
+        ).prefetch_related('solicitacao__itens__classe_ativo')
+        events = HistoricoEvento.objects.none()
+        if manager:
+            events = HistoricoEvento.objects.filter(empresa=empresa).select_related('autor')[:40]
+        else:
+            notifications = notifications.filter(Q(destinatario=request.user) | Q(destinatario__isnull=True))
         return render(request, self.template_name, {
-            'notificacoes': notificacoes,
-            'eventos': eventos,
-            'form': form,
+            'notificacoes': notifications[:30],
+            'eventos': events,
+            'form': form if form is not None else NotificacaoInternaForm(empresa=empresa),
+            'gerencia_notificacoes': manager,
+            'whatsapp_webhook_enabled': manager and settings.WHATSAPP_WEBHOOK_ENABLED,
         })
 
     def post(self, request):
-        empresa = getattr(request.user, 'empresa', None)
+        if request.user.tipo_operador != TipoOperador.GESTOR:
+            raise PermissionDenied
+        empresa = request.user.empresa
         acao = request.POST.get('acao')
 
         if acao == 'GERAR_DIGEST':
@@ -1207,7 +1401,7 @@ class CentralNotificacoesView(LoginRequiredMixin, View):
             )
 
             with transaction.atomic():
-                NotificacaoInterna.objects.create(
+                digest = NotificacaoInterna.objects.create(
                     empresa=empresa,
                     destinatario=request.user,
                     tipo=NotificacaoInterna.TipoNotificacao.DIGEST_EXECUTIVO,
@@ -1217,22 +1411,28 @@ class CentralNotificacoesView(LoginRequiredMixin, View):
                 HistoricoEvento.objects.create(
                     empresa=empresa,
                     tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
-                    canal=HistoricoEvento.CanalComunicacao.EMAIL,
+                    canal=HistoricoEvento.CanalComunicacao.INTERNO,
                     autor=request.user,
-                    acao='EMAIL_DIGEST_ENVIADO',
+                    acao='DIGEST_GERADO',
                     payload={
                         'novas_solicitacoes': novas_rfq,
                         'divergencias_abertas': divergencias_abertas,
                         'contratos_vencendo_15d': contratos_vencendo,
                     }
                 )
-            messages.success(request, "Digest Executivo Diário consolidado e disparado com sucesso!")
+            messages.success(request, 'Resumo executivo registrado.')
+            warning = send_notification_email(digest, request)
+            if warning:
+                messages.warning(request, warning)
             return redirect('central_notificacoes')
 
         form = NotificacaoInternaForm(request.POST, empresa=empresa)
-        if form.is_valid():
+        if not form.is_valid():
+            return self.get(request, form=form)
+        with transaction.atomic():
             aviso = form.save(commit=False)
             aviso.empresa = empresa
+            aviso.criada_por = request.user
             aviso.save()
             HistoricoEvento.objects.create(
                 empresa=empresa,
@@ -1240,9 +1440,14 @@ class CentralNotificacoesView(LoginRequiredMixin, View):
                 canal=HistoricoEvento.CanalComunicacao.INTERNO,
                 autor=request.user,
                 acao='COMUNICADO_INTERNO_PUBLICADO',
+                solicitacao_vinculada=aviso.solicitacao,
                 payload={'titulo': aviso.titulo, 'tipo': aviso.tipo}
             )
-            messages.success(request, "Comunicado / notificação publicado com sucesso!")
+        messages.success(request, 'Comunicado publicado.')
+        if aviso.tipo == NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL and aviso.destinatario_id:
+            warning = send_notification_email(aviso, request)
+            if warning:
+                messages.warning(request, warning)
         return redirect('central_notificacoes')
 
 

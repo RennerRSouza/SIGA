@@ -1,4 +1,11 @@
+import base64
+import binascii
 from decimal import Decimal
+from io import BytesIO
+from uuid import uuid4
+
+from django.core.files.base import ContentFile
+from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
 from .models import (
     Inventario, ItemInventario, ClasseAtivo,
@@ -10,14 +17,35 @@ class ItemInventarioSyncSerializer(serializers.ModelSerializer):
     # Aceita o código YOLO (ex: 'mesa_bistro' ou 'gradil') ou o ID da classe
     classe_codigo = serializers.CharField(write_only=True)
     id = serializers.UUIDField(required=False)
+    foto_base64 = serializers.CharField(max_length=7_000_000, required=False, allow_blank=True, write_only=True)
 
     class Meta:
         model = ItemInventario
         fields = [
             'id', 'classe_codigo', 'qtd_detectada_ia',
             'qtd_confirmada_humano', 'justificativa',
-            'detections_json', 'foto'
+            'detections_json', 'foto', 'foto_base64'
         ]
+
+    def validate(self, attrs):
+        encoded = attrs.pop('foto_base64', '')
+        if not encoded:
+            return attrs
+        if attrs.get('foto'):
+            raise serializers.ValidationError({'foto_base64': 'Envie apenas um formato de upload.'})
+        try:
+            data = base64.b64decode(encoded, validate=True)
+            if len(data) > 5 * 1024 * 1024:
+                raise ValueError
+            with Image.open(BytesIO(data)) as image:
+                suffix = {'JPEG': 'jpg', 'PNG': 'png', 'GIF': 'gif', 'WEBP': 'webp'}.get(image.format)
+                if not suffix or image.width * image.height > 20_000_000:
+                    raise ValueError
+                image.verify()
+        except (ValueError, binascii.Error, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as error:
+            raise serializers.ValidationError({'foto_base64': 'Envie uma imagem válida de até 5 MB.'}) from error
+        attrs['foto'] = ContentFile(data, name=f'{uuid4()}.{suffix}')
+        return attrs
 
 
 class InventarioSyncSerializer(serializers.ModelSerializer):
@@ -50,7 +78,9 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         ).first()
 
         tolerancia_ia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
-        limite_edicao = regra.limite_edicao_manual_pct if regra else Decimal('20.0')
+        limite_edicao = regra.limite_edicao_manual_pct if regra else (
+            Decimal('10') if tipo_alvo == TipoOperador.TERCEIRIZADO else Decimal('20')
+        )
         exige_justificativa = regra.exige_justificativa if regra else True
 
         # Valida item a item do lote

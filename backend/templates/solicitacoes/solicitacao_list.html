@@ -127,6 +127,24 @@
                   </span>
                 {% endfor %}
               </div>
+              {% for inventario in sol.inventarios_locacao.all %}
+                <a class="d-block small mt-1" href="{% url 'inventario_auditar' inventario.pk %}">
+                  {{ inventario.get_etapa_locacao_display }} · Inventário {{ inventario.pk|stringformat:".8s" }}
+                </a>
+              {% endfor %}
+              {% if sol.status == 'VIABILIDADE_APROVADA' or sol.status == 'PROPOSTA_ENVIADA' %}
+                <p class="small mt-2 mb-1">{{ sol.get_status_logistica_display }}</p>
+                {% if user.tipo_operador == 'GESTOR' %}
+                <form method="post" action="{% url 'solicitacao_status' sol.pk %}">
+                  {% csrf_token %}
+                  {% if sol.status_logistica == 'AGUARDANDO' %}
+                    <button type="submit" name="ocorrencia" value="ENTREGA_CAMINHO" class="btn btn-sm btn-outline-primary">Registrar entrega a caminho</button>
+                  {% elif sol.status_logistica == 'ENTREGA_REALIZADA' %}
+                    <button type="submit" name="ocorrencia" value="RETIRADA_CAMINHO" class="btn btn-sm btn-outline-primary">Registrar retirada a caminho</button>
+                  {% endif %}
+                </form>
+                {% endif %}
+              {% endif %}
             </div>
 
             <div class="col-lg-4">

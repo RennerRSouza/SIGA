@@ -19,6 +19,12 @@
       <div class="card-body p-4">
         <form method="post" enctype="multipart/form-data" novalidate>
           {% csrf_token %}
+          <div class="mb-3">
+            {{ form.estoque_total.label_tag }}
+            {{ form.estoque_total }}
+            {{ form.estoque_total.errors }}
+            <div class="form-text">Deixe em branco se o estoque físico ainda não foi levantado.</div>
+          </div>
 
           {% if form.non_field_errors %}
             <div class="alert alert-danger py-2">

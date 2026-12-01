@@ -12,6 +12,8 @@ class Empresa(models.Model):
     schema_name = models.CharField(max_length=63, unique=True, help_text="Identificador único para schema/tenant")
     subdominio = models.CharField(max_length=63, unique=True)
     status_ativo = models.BooleanField(default=True)
+    dias_inatividade_terceirizado = models.PositiveIntegerField(null=True, blank=True)
+    dias_inatividade_dispositivo = models.PositiveIntegerField(null=True, blank=True)
     criado_em = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -30,6 +32,15 @@ class Usuario(AbstractUser):
     cpf = models.CharField(max_length=14, unique=True, null=True, blank=True)
     tipo_operador = models.CharField(max_length=20, choices=TipoOperador.choices, default=TipoOperador.FUNCIONARIO)
     status_ativo = models.BooleanField(default=True)
+    ultima_atividade = models.DateTimeField(null=True, blank=True)
+
+    def bloqueado_por_inatividade(self, empresa=None):
+        if self.tipo_operador != TipoOperador.TERCEIRIZADO or not self.empresa_id:
+            return False
+        empresa = empresa or self.empresa
+        days = empresa.dias_inatividade_terceirizado
+        latest = max(filter(None, (self.ultima_atividade, self.last_login, self.date_joined)))
+        return bool(days and latest < timezone.now() - timezone.timedelta(days=days))
 
     def __str__(self):
         return f"{self.get_full_name() or self.username} [{self.get_tipo_operador_display()}]"
@@ -77,6 +88,7 @@ class RegraOperacionalMobile(models.Model):
         help_text="Margem percentual de ajuste manual da contagem antes de exigir auditoria/justificativa (padrão 10%)"
     )
     exige_justificativa = models.BooleanField(default=True)
+    limite_horario_ativo = models.BooleanField(default=True)
     horario_inicio = models.TimeField(null=True, blank=True)
     horario_fim = models.TimeField(null=True, blank=True)
     versao = models.PositiveIntegerField(default=1)
@@ -107,6 +119,16 @@ class DispositivoMovel(models.Model):
     )
     data_registro = models.DateTimeField(default=timezone.now, verbose_name="Data de Registro")
     ultima_atuacao = models.DateTimeField(default=timezone.now, verbose_name="Última Atuação")
+    reativado_em = models.DateTimeField(null=True, blank=True)
+
+    def bloqueado_por_inatividade(self, usuario=None, empresa=None):
+        usuario = usuario or self.usuario_responsavel
+        if not usuario or usuario.tipo_operador not in (TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO):
+            return False
+        empresa = empresa or self.empresa
+        days = empresa.dias_inatividade_dispositivo
+        latest = max(filter(None, (self.ultima_atuacao, self.reativado_em)))
+        return bool(days and latest < timezone.now() - timezone.timedelta(days=days))
 
     @property
     def dias_sem_atuacao(self):
@@ -134,6 +156,7 @@ class ClasseAtivo(models.Model):
     imagem_referencia = models.ImageField(upload_to='ativos_referencia/', null=True, blank=True)
     limite_minimo_itens = models.PositiveIntegerField(default=1, help_text="Quantidade mínima exigida por solicitação")
     limite_maximo_itens = models.PositiveIntegerField(default=500, help_text="Capacidade máxima por solicitação")
+    estoque_total = models.PositiveIntegerField(null=True, blank=True, help_text='Total físico cadastrado pela locadora.')
 
     class Meta:
         unique_together = ('empresa', 'nome_classe')
@@ -151,6 +174,10 @@ class ClasseAtivo(models.Model):
 
 # INVENTÁRIO, ITENS E AUDITORIA
 class Inventario(models.Model):
+    class EtapaLocacao(models.TextChoices):
+        ENTREGA = 'ENTREGA', 'Entrega'
+        DEVOLUCAO = 'DEVOLUCAO', 'Retirada / devolução'
+
     class StatusAuditoria(models.TextChoices):
         APROVADO = 'APROVADO', 'Aprovado'
         REJEITADO = 'REJEITADO', 'Rejeitado'
@@ -158,6 +185,11 @@ class Inventario(models.Model):
         DIVERGENTE = 'DIVERGENTE', 'Divergente'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    solicitacao = models.ForeignKey(
+        'SolicitacaoInteresse', null=True, blank=True, on_delete=models.PROTECT,
+        related_name='inventarios_locacao',
+    )
+    etapa_locacao = models.CharField(max_length=12, choices=EtapaLocacao.choices, blank=True)
     empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='inventarios')
     usuario = models.ForeignKey(Usuario, on_delete=models.PROTECT, related_name='inventarios')
     dispositivo = models.ForeignKey(DispositivoMovel, on_delete=models.SET_NULL, null=True, blank=True)
@@ -234,6 +266,13 @@ class ParametrosLocacao(models.Model):
 
 
 class SolicitacaoInteresse(models.Model):
+    class StatusLogistica(models.TextChoices):
+        AGUARDANDO = 'AGUARDANDO', 'Aguardando entrega'
+        ENTREGA_CAMINHO = 'ENTREGA_CAMINHO', 'Entrega a caminho'
+        ENTREGA_REALIZADA = 'ENTREGA_REALIZADA', 'Entrega realizada'
+        RETIRADA_CAMINHO = 'RETIRADA_CAMINHO', 'Retirada a caminho'
+        RETIRADA_REALIZADA = 'RETIRADA_REALIZADA', 'Retirada realizada'
+
     class StatusEsteira(models.TextChoices):
         RECEBIDO = 'RECEBIDO', 'Recebido (Aguardando Triagem)'
         EM_TRIAGEM = 'EM_TRIAGEM', 'Em Triagem Logística'
@@ -249,6 +288,8 @@ class SolicitacaoInteresse(models.Model):
     documento = models.CharField(max_length=20, verbose_name="CPF ou CNPJ")
     telefone_whatsapp = models.CharField(max_length=25, verbose_name="WhatsApp de Contato")
     email_solicitante = models.EmailField(verbose_name="E-mail")
+    aceita_atualizacoes_email = models.BooleanField(default=False)
+    aceita_atualizacoes_whatsapp = models.BooleanField(default=False)
     cliente_vip = models.BooleanField(default=False, help_text="Destaca solicitação prioritária e dispara alerta imediato")
 
     # Local e Datas do Evento
@@ -266,6 +307,7 @@ class SolicitacaoInteresse(models.Model):
 
     # Controle da Esteira
     status = models.CharField(max_length=30, choices=StatusEsteira.choices, default=StatusEsteira.RECEBIDO)
+    status_logistica = models.CharField(max_length=20, choices=StatusLogistica.choices, default=StatusLogistica.AGUARDANDO)
     parecer_logistica = models.TextField(blank=True, help_text="Justificativa interna da triagem de rota/frota")
     token_rastreio = models.CharField(max_length=64, blank=True, help_text="Token de pré-identificação via WhatsApp")
     criado_em = models.DateTimeField(auto_now_add=True)
@@ -287,56 +329,6 @@ class ItemSolicitacaoInteresse(models.Model):
         return f"{self.quantidade_solicitada}x {self.classe_ativo.nome_classe}"
 
 
-class TarefaCampo(models.Model):
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='tarefas_campo')
-    solicitacao = models.ForeignKey(
-        SolicitacaoInteresse,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='tarefas_campo',
-    )
-    destinatario = models.ForeignKey(
-        Usuario,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='tarefas_campo_recebidas',
-    )
-    criada_por = models.ForeignKey(
-        Usuario,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='tarefas_campo_criadas',
-    )
-    aceita_por = models.ForeignKey(
-        Usuario,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='tarefas_campo_aceitas',
-    )
-    titulo = models.CharField(max_length=150)
-    mensagem = models.TextField(blank=True)
-    criado_em = models.DateTimeField(auto_now_add=True)
-    aceita_em = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ['-criado_em']
-        indexes = [
-            models.Index(fields=['empresa', 'aceita_em'], name='tarefa_empresa_aceita_idx'),
-        ]
-
-    @property
-    def aberta(self):
-        return self.destinatario_id is None and self.aceita_em is None
-
-    def __str__(self):
-        return self.titulo
-
-
 # ==============================================================================
 # PILAR 2: MOTOR DE NOTIFICAÇÕES E NETWORKING INTERNO
 # ==============================================================================
@@ -356,6 +348,17 @@ class NotificacaoInterna(models.Model):
     )
     tipo = models.CharField(max_length=25, choices=TipoNotificacao.choices, default=TipoNotificacao.MURAL_COMUNICADO)
     titulo = models.CharField(max_length=150)
+    solicitacao = models.ForeignKey(
+        SolicitacaoInteresse, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='tarefas',
+    )
+    criada_por = models.ForeignKey(
+        Usuario, null=True, blank=True, on_delete=models.SET_NULL, related_name='tarefas_criadas',
+    )
+    aceita_por = models.ForeignKey(
+        Usuario, null=True, blank=True, on_delete=models.SET_NULL, related_name='tarefas_aceitas',
+    )
+    aceita_em = models.DateTimeField(null=True, blank=True)
     mensagem = models.TextField()
     lida = models.BooleanField(default=False)
     criado_em = models.DateTimeField(auto_now_add=True)

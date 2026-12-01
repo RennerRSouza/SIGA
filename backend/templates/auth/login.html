@@ -51,10 +51,12 @@
       </div>
     </div>
 
+    {% if public_signup %}
     <p class="text-center mt-3 mb-0">
       Sua locadora ainda não tem conta?
       <a href="{% url 'cadastro_empresa' %}" class="fw-semibold text-decoration-none">Cadastre sua empresa</a>
     </p>
+    {% endif %}
 
   </div>
 </div>

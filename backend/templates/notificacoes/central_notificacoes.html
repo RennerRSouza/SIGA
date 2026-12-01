@@ -5,20 +5,22 @@
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
   <div>
-    <h1 class="h3 fw-bold mb-1">Motor de Notificações, WhatsApp Bot & Audit Trail</h1>
+    <h1 class="h3 fw-bold mb-1">Notificações{% if gerencia_notificacoes %} e trilha de auditoria{% endif %}</h1>
     <p class="text-muted mb-0">
       Filtro Anti-Ruído da Diretoria, Mural da Equipe e Trilha Imutável de Eventos (Append-Only)
     </p>
   </div>
+  {% if gerencia_notificacoes %}
   <div class="mt-2 mt-md-0">
     <form method="post" class="d-inline">
       {% csrf_token %}
       <input type="hidden" name="acao" value="GERAR_DIGEST">
       <button type="submit" class="btn btn-dark btn-sm fw-bold shadow-sm">
-        <i class="bi bi-envelope-paper-heart"></i> Disparar Digest Executivo Matinal (08:00)
+        <i class="bi bi-envelope-paper-heart"></i> Gerar resumo executivo
       </button>
     </form>
   </div>
+  {% endif %}
 </div>
 
 <div class="row g-4 mb-4">
@@ -52,6 +54,21 @@
                   <small class="text-muted">{{ n.criado_em|date:"d/m/Y H:i" }}</small>
                 </div>
                 <p class="mb-1 small text-secondary">{{ n.mensagem }}</p>
+                {% if n.tipo == 'TAREFA_OPERACIONAL' %}
+                  <p class="small mb-1">
+                    {% if n.aceita_em %}Aceita por {{ n.aceita_por|default:"usuário removido" }} em {{ n.aceita_em|date:"d/m/Y H:i" }}
+                    {% elif n.destinatario %}Aguardando aceite do responsável
+                    {% else %}Tarefa aberta à equipe{% endif %}
+                  </p>
+                {% endif %}
+                {% if n.solicitacao %}
+                  <div class="border rounded p-2 my-2 small">
+                    <strong>{{ n.solicitacao.nome_solicitante }}</strong>
+                    <div>{{ n.solicitacao.data_inicio_evento|date:"d/m/Y" }} a {{ n.solicitacao.data_fim_evento|date:"d/m/Y" }}</div>
+                    <div>{{ n.solicitacao.endereco_evento }}, CEP {{ n.solicitacao.cep_evento }}</div>
+                    <div>{% for item in n.solicitacao.itens.all %}{{ item }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+                  </div>
+                {% endif %}
                 <small class="text-muted">
                   <i class="bi bi-person-badge"></i> Destino:
                   <strong>{% if n.destinatario %}{{ n.destinatario.get_full_name|default:n.destinatario.username }}{% else %}Mural Geral (Toda a Equipe){% endif %}</strong>
@@ -69,6 +86,7 @@
   </div>
 
   <!-- Coluna Direita: Publicar Aviso + Simulador do Bot WhatsApp -->
+  {% if gerencia_notificacoes %}
   <div class="col-lg-5">
     <!-- Card 1: Publicar no Mural / Enviar Tarefa -->
     <div class="card border-0 shadow-sm mb-4">
@@ -78,21 +96,31 @@
       <div class="card-body">
         <form method="post">
           {% csrf_token %}
+          {{ form.non_field_errors }}
           <div class="mb-2">
             <label class="form-label small fw-semibold">{{ form.destinatario.label }}</label>
             {{ form.destinatario }}
+            {{ form.destinatario.errors }}
           </div>
           <div class="mb-2">
             <label class="form-label small fw-semibold">{{ form.tipo.label }}</label>
             {{ form.tipo }}
+            {{ form.tipo.errors }}
+          </div>
+          <div class="mb-2" id="pedido-vinculado">
+            {{ form.solicitacao.label_tag }}
+            {{ form.solicitacao }}
+            {{ form.solicitacao.errors }}
           </div>
           <div class="mb-2">
             <label class="form-label small fw-semibold">{{ form.titulo.label }}</label>
             {{ form.titulo }}
+            {{ form.titulo.errors }}
           </div>
           <div class="mb-3">
             <label class="form-label small fw-semibold">{{ form.mensagem.label }}</label>
             {{ form.mensagem }}
+            {{ form.mensagem.errors }}
           </div>
           <button type="submit" class="btn btn-primary btn-sm w-100 fw-bold">
             <i class="bi bi-check2-circle"></i> Publicar Aviso
@@ -102,6 +130,7 @@
     </div>
 
     <!-- Card 2: Simulador Interativo do Bot WhatsApp (Pilar 3) -->
+    {% if whatsapp_webhook_enabled %}
     <div class="card border-0 shadow-sm border-top border-success border-4">
       <div class="card-header bg-white py-3">
         <h5 class="fw-bold mb-0 text-success">
@@ -126,10 +155,13 @@
         </div>
       </div>
     </div>
+    {% endif %}
   </div>
+  {% endif %}
 </div>
 
 <!-- Pilar 4: Trilha de Auditoria Imutável (HistoricoEvento) -->
+{% if gerencia_notificacoes %}
 <div class="card border-0 shadow-sm">
   <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
     <h5 class="fw-bold mb-0 text-dark">
@@ -168,9 +200,25 @@
     </table>
   </div>
 </div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
+{% if gerencia_notificacoes %}
+<script>
+  const notificationType = document.getElementById("id_tipo");
+  const orderField = document.getElementById("id_solicitacao");
+  const orderGroup = document.getElementById("pedido-vinculado");
+  function updateOrderField() {
+    const isTask = notificationType.value === "TAREFA_OPERACIONAL";
+    orderGroup.hidden = !isTask && !orderGroup.querySelector(".errorlist");
+    orderField.disabled = !isTask;
+  }
+  notificationType.addEventListener("change", updateOrderField);
+  updateOrderField();
+</script>
+{% endif %}
+{% if whatsapp_webhook_enabled %}
 <script>
   document.addEventListener("DOMContentLoaded", function () {
     const botoes = document.querySelectorAll(".btn-simular-wpp");
@@ -205,5 +253,6 @@
     });
   });
 </script>
+{% endif %}
 {% endblock %}
 
