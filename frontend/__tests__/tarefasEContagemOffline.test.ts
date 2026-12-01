@@ -50,6 +50,19 @@ it('consulta abertas e atribuídas, autentica o aceite e diferencia conflito', a
   expect(mockFetch.mock.calls[2][1].headers).toEqual(headers);
 });
 
+it('codifica uma foto JPEG sem o Buffer do Node, como no Hermes', () => {
+  const nodeBuffer = Object.getOwnPropertyDescriptor(globalThis, 'Buffer');
+  let encoded: Uint8Array | undefined;
+  try {
+    Reflect.deleteProperty(globalThis, 'Buffer');
+    encoded = jpeg.encode({width: 2, height: 2, data: new Uint8Array(16).fill(255)}, 82).data;
+  } finally {
+    if (nodeBuffer) Object.defineProperty(globalThis, 'Buffer', nodeBuffer);
+  }
+  expect(encoded).toBeInstanceOf(Uint8Array);
+  expect(jpeg.decode(encoded!, {useTArray: true}).width).toBe(2);
+});
+
 it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marcada, preservando o contexto local', async etapa => {
   const width = etapa === 'Entrega' ? 160 : 80;
   const height = etapa === 'Entrega' ? 80 : 160;

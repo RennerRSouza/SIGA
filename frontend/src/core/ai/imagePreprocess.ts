@@ -26,8 +26,12 @@ export async function decodeImageRgbaForSahi(
     { mode: 'contain', onlyScaleDown: true },
   );
 
+  const path = resized.path || resized.uri?.replace(/^file:\/\//, '');
+  if (!path) {
+    throw new Error('O redimensionador não retornou o caminho da imagem.');
+  }
   try {
-    const b64 = await RNFS.readFile(resized.path, 'base64');
+    const b64 = await RNFS.readFile(path, 'base64');
     const decoded = jpeg.decode(toByteArray(b64), { useTArray: true, formatAsRGBA: true });
     return {
       data: decoded.data,
@@ -35,7 +39,7 @@ export async function decodeImageRgbaForSahi(
       height: decoded.height,
     };
   } finally {
-    RNFS.unlink(resized.path).catch(() => undefined);
+    RNFS.unlink(path).catch(() => undefined);
   }
 }
 

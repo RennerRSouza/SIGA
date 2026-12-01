@@ -1,0 +1,11 @@
+diff --git a/node_modules/jpeg-js/lib/encoder.js b/node_modules/jpeg-js/lib/encoder.js
+--- a/node_modules/jpeg-js/lib/encoder.js
++++ b/node_modules/jpeg-js/lib/encoder.js
+@@ -729,6 +729,6 @@
+ 			writeWord(0xFFD9); //EOI
+ 
+-			if (typeof module === 'undefined') return new Uint8Array(byteout);
++			if (typeof Buffer === 'undefined') return new Uint8Array(byteout);
+       return Buffer.from(byteout);
+ 
+ 			var jpegDataUri = 'data:image/jpeg;base64,' + btoa(byteout.join(''));
