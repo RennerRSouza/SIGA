@@ -24,7 +24,13 @@ export interface TarefaCampo {
     inicio: string;
     fim: string;
     itens: string[];
+    status_logistica?: string;
   } | null;
+}
+
+interface ClasseCatalogo {
+  nome_classe: string;
+  codigo_yolo: string;
 }
 
 function mobileHeaders(cfg: AppServerConfig) {
@@ -249,6 +255,7 @@ async function fetchComTimeout(url: string, options: RequestInit, timeoutMs = 10
 }
 
 export class DjangoSyncDataSource {
+  private catalogo?: {servidor: string; usuario: string; expira: number; classes: ClasseCatalogo[]};
   constructor(
     private readonly configDs?: AppConfigDataSource,
     private readonly deviceUuidFallback: string = 'ANDROID-LOCAL-01',
@@ -275,6 +282,27 @@ export class DjangoSyncDataSource {
       throw new Error(data.detail || data.error || `Falha ao consultar tarefas (HTTP ${response.status}).`);
     }
     return data;
+  }
+
+  private async carregarCatalogo(cfg: AppServerConfig): Promise<ClasseCatalogo[] | undefined> {
+    if (!this.configDs) return undefined;
+    const cache = this.catalogo;
+    if (cache?.servidor === cfg.serverUrl && cache.usuario === cfg.username && cache.expira > Date.now()) {
+      return cache.classes;
+    }
+    try {
+      const response = await fetchComTimeout(`${cfg.serverUrl}/api/catalogo/`, {
+        headers: mobileHeaders(cfg),
+      });
+      const classes = await lerJsonSeguro(response);
+      if (response.ok && Array.isArray(classes)) {
+        this.catalogo = {servidor: cfg.serverUrl, usuario: cfg.username, expira: Date.now() + 60_000, classes};
+        return classes;
+      }
+    } catch {
+      // O envio usa os códigos originais quando o catálogo está indisponível.
+    }
+    return undefined;
   }
 
   async aceitarTarefa(id: string): Promise<{aceitaEm: string} | 'conflito'> {
@@ -320,7 +348,7 @@ export class DjangoSyncDataSource {
           status: data.dispositivo?.status_autorizacao || 'AUTORIZADO',
           mensagem: data.message || 'Conectado ao servidor SIGA e dispositivo autorizado!',
           regraOperacional: regra ?? undefined,
-          dentroHorarioPermitido: data.dentro_horario_permitido !== false,
+          dentroHorarioPermitido: data.regra_operacional?.dentro_horario_permitido !== false,
         };
       }
 
@@ -365,6 +393,16 @@ export class DjangoSyncDataSource {
     const url = `${cfg.serverUrl}/api/sincronizar/`;
 
     const itens = montarItensPayload(c);
+    const catalogo = await this.carregarCatalogo(cfg);
+    if (catalogo) {
+      const normalize = (value: string) => value.toLowerCase().replace(/-/g, '_');
+      for (const item of itens) {
+        const code = normalize(item.classe_codigo);
+        const asset = catalogo.find(classe => normalize(classe.codigo_yolo) === code)
+          ?? catalogo.find(classe => normalize(classe.nome_classe) === code);
+        if (asset) item.classe_codigo = asset.codigo_yolo;
+      }
+    }
     let fotoB64: string | undefined;
     try {
       fotoB64 = c.evidencia?.marcacoes
@@ -374,6 +412,9 @@ export class DjangoSyncDataSource {
       return {sucesso: false, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
     }
     if (fotoB64 && itens.length > 0) {
+      if (fotoB64.length > 6_990_508) {
+        return {sucesso: false, mensagem: 'A foto excede o limite de 5 MB. A contagem permanece pendente.'};
+      }
       itens[0].foto_base64 = fotoB64;
     }
 
@@ -386,12 +427,17 @@ export class DjangoSyncDataSource {
         ? `${c.latitude.toFixed(6)},${c.longitude.toFixed(6)}`
         : '';
 
+    const tarefa = c.evidencia?.tarefa;
     const payload = {
       id: c.id,
       data_hora_inicio: dataHoraIso,
       data_hora_fim: dataHoraIso,
       lat_long: latLong,
       itens,
+      ...(tarefa?.pedidoId && {
+        tarefa_id: tarefa.tarefaId,
+        etapa_locacao: tarefa.etapa === 'Entrega' ? 'ENTREGA' : 'DEVOLUCAO',
+      }),
     };
 
     try {

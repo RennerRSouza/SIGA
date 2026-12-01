@@ -94,7 +94,11 @@ it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marc
   expect(ds.marcarSincronizado).toHaveBeenCalledWith(contagem.id);
   const body = JSON.parse(mockFetch.mock.calls[1][1].body);
   expect(body).toEqual(JSON.parse(mockFetch.mock.calls[0][1].body));
-  expect(Object.keys(body).sort()).toEqual(['data_hora_fim', 'data_hora_inicio', 'id', 'itens', 'lat_long']);
+  expect(body).toMatchObject({
+    tarefa_id: tarefa.tarefaId,
+    etapa_locacao: etapa === 'Entrega' ? 'ENTREGA' : 'DEVOLUCAO',
+  });
+  expect(body.solicitacao_id).toBeUndefined();
   expect(body.itens[0].qtd_confirmada_humano).toBe(1);
   const decoded = jpeg.decode(toByteArray(body.itens[0].foto_base64), {useTArray: true});
   expect([decoded.width, decoded.height]).toEqual([width, height]);

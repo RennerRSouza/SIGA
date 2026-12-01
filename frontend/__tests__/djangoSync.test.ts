@@ -114,7 +114,11 @@ describe('DjangoSyncDataSource', () => {
     }) as unknown as AppConfigDataSource;
 
   it('envia lat_long, foto_base64 e X-Device-UUID e trata 201 Created', async () => {
-    mockFetch.mockResolvedValue({
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify([{codigo_yolo: 'black_fold_table', nome_classe: 'Mesa Preta'}]),
+    }).mockResolvedValueOnce({
       status: 201,
       text: async () => JSON.stringify({status: 'EM_ANALISE', message: 'OK'}),
     });
@@ -135,15 +139,17 @@ describe('DjangoSyncDataSource', () => {
 
     expect(res.sucesso).toBe(true);
     expect(res.statusCode).toBe(201);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[0][0]).toBe('http://192.168.1.78:8000/api/catalogo/');
 
-    const [url, init] = mockFetch.mock.calls[0];
+    const [url, init] = mockFetch.mock.calls[1];
     expect(url).toBe('http://192.168.1.78:8000/api/sincronizar/');
     expect(init.headers['X-Device-UUID']).toBe('ANDROID-AABBCC11');
 
     const body = JSON.parse(init.body);
     expect(body.lat_long).toBe('-23.550520,-46.633308');
     expect(body.itens[0].foto_base64).toBe('AAAA');
+    expect(body.itens[0].classe_codigo).toBe('black_fold_table');
   });
 
   it('retorna statusCode 403 quando dispositivo esta PENDENTE', async () => {

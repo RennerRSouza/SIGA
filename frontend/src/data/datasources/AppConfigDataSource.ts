@@ -1,4 +1,4 @@
-import {Platform} from 'react-native';
+import {NativeModules, Platform} from 'react-native';
 import {db} from '../../core/database/database';
 
 export interface AppServerConfig {
@@ -86,9 +86,9 @@ export function formatarJanelaHorario(regra: RegraOperacionalLocal): string {
 }
 
 export const DEFAULT_SERVER_CONFIG: Omit<AppServerConfig, 'deviceUuid'> = {
-  serverUrl: 'http://192.168.1.78:8000',
-  username: 'funcionario1',
-  password: 'senha123',
+  serverUrl: 'https://siga-web-admin-demo.onrender.com',
+  username: '',
+  password: '',
   deviceModel: Platform.OS === 'ios' ? 'iPhone SIGA' : 'Smartphone Android',
 };
 
@@ -98,7 +98,7 @@ function normalizarUrl(url: string): string {
     return DEFAULT_SERVER_CONFIG.serverUrl;
   }
   if (!/^https?:\/\//i.test(limpa)) {
-    return `http://${limpa}`;
+    return `https://${limpa}`;
   }
   return limpa;
 }
@@ -115,6 +115,31 @@ function gerarDeviceUuid(): string {
 export class AppConfigDataSource {
   private cachedDeviceUuid: string | null = null;
   private cachedRegra: RegraOperacionalLocal | null = null;
+  private passwordInMemory = '';
+
+  private get credentials(): {getPassword(): Promise<string | null>; setPassword(value: string): Promise<void>} | undefined {
+    return Platform.OS === 'android' ? NativeModules.SigaCredentials : undefined;
+  }
+
+  private async loadPassword(legacy: string | undefined): Promise<string> {
+    const credentials = this.credentials;
+    if (!credentials) {
+      return this.passwordInMemory;
+    }
+    let stored: string | null;
+    try {
+      stored = await credentials.getPassword();
+    } catch {
+      return '';
+    }
+    if (legacy !== undefined) {
+      if (stored === null && legacy) {
+        await credentials.setPassword(legacy);
+      }
+      await db.execute("DELETE FROM app_config WHERE chave = 'password'");
+    }
+    return stored ?? legacy ?? '';
+  }
 
   private async upsert(chave: string, valor: string): Promise<void> {
     await db.execute(
@@ -155,7 +180,7 @@ export class AppConfigDataSource {
     return {
       serverUrl: mapa.server_url || DEFAULT_SERVER_CONFIG.serverUrl,
       username: mapa.username || DEFAULT_SERVER_CONFIG.username,
-      password: mapa.password || DEFAULT_SERVER_CONFIG.password,
+      password: await this.loadPassword(mapa.password),
       deviceUuid,
       deviceModel: mapa.device_model || DEFAULT_SERVER_CONFIG.deviceModel,
     };
@@ -169,7 +194,12 @@ export class AppConfigDataSource {
       await this.upsert('username', partial.username.trim());
     }
     if (partial.password !== undefined) {
-      await this.upsert('password', partial.password);
+      if (this.credentials) {
+        await this.credentials.setPassword(partial.password);
+      } else {
+        this.passwordInMemory = partial.password;
+      }
+      await db.execute("DELETE FROM app_config WHERE chave = 'password'");
     }
     if (partial.deviceModel !== undefined) {
       await this.upsert('device_model', partial.deviceModel.trim() || DEFAULT_SERVER_CONFIG.deviceModel);

@@ -88,6 +88,8 @@ export function TarefasScreen({navigation}: Props) {
       {!carregando && !erro && tarefas.length === 0 && <Text style={styles.text}>Nenhuma tarefa disponível.</Text>}
       {tarefas.map(tarefa => {
         const pedido = tarefa.solicitacao;
+        const entregaConcluida = ['ENTREGA_REALIZADA', 'RETIRADA_CAMINHO', 'RETIRADA_REALIZADA']
+          .includes(pedido?.status_logistica ?? '');
         return (
           <View key={tarefa.id} style={styles.card}>
             <Text style={styles.status}>{tarefa.aberta ? 'Aberta à equipe' : tarefa.aceita_em ? 'Aceita por você' : 'Atribuída a você'}</Text>
@@ -104,10 +106,10 @@ export function TarefasScreen({navigation}: Props) {
             {!tarefa.aceita_em && (
               <PrimaryButton label="Aceitar tarefa" onPress={() => aceitar(tarefa.id)} disabled={aceitando || carregando} />
             )}
-            {!tarefa.aberta && tarefa.aceita_em && (
+            {!tarefa.aberta && tarefa.aceita_em && pedido && (
               <View style={styles.actions}>
-                <PrimaryButton label="Contar entrega" onPress={() => iniciar(tarefa, 'Entrega')} disabled={aceitando} />
-                <PrimaryButton label="Contar retirada" onPress={() => iniciar(tarefa, 'Retirada')} disabled={aceitando} variant="ghost" />
+                <PrimaryButton label="Contar entrega" onPress={() => iniciar(tarefa, 'Entrega')} disabled={aceitando || entregaConcluida} />
+                <PrimaryButton label="Contar retirada" onPress={() => iniciar(tarefa, 'Retirada')} disabled={aceitando || (pedido.status_logistica !== undefined && (!entregaConcluida || pedido.status_logistica === 'RETIRADA_REALIZADA'))} variant="ghost" />
               </View>
             )}
           </View>

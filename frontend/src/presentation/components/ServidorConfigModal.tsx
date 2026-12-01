@@ -102,9 +102,9 @@ export function ServidorConfigModal({visible, onClose, onStatusChanged}: Props) 
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <ScrollView showsVerticalScrollIndicator={false}>
-            <Text style={styles.titulo}>Servidor SIGA (Rede Local)</Text>
+            <Text style={styles.titulo}>Servidor SIGA</Text>
             <Text style={styles.subtitulo}>
-              Configure o IP do notebook rodando o Django e o usuário operador.
+              Informe a URL do servidor e as credenciais do operador.
             </Text>
 
             <Text style={styles.label}>URL do Servidor Django</Text>
