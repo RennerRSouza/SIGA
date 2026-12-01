@@ -40,14 +40,15 @@ export function DetectionPreview({
   cameraPitch,
   frame,
   layoutMode = 'zigzag',
+  showMarkers = true,
   onOpen,
-}: PhotoProps & {onOpen: () => void}) {
+}: PhotoProps & {onOpen: () => void; showMarkers?: boolean}) {
   const {size} = usePhotoSize(uri);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
   const rect = size ? containImage(viewport, size) : null;
   return <Pressable accessibilityRole="button" accessibilityLabel="Abrir editor de detecções" onPress={onOpen} style={styles.preview} onLayout={e => setViewport(e.nativeEvent.layout)}>
     <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" />
-    {rect && <View pointerEvents="none" style={[styles.imageLayer, {left: rect.x, top: rect.y, width: rect.width, height: rect.height}]}>
+    {showMarkers && rect && <View pointerEvents="none" style={[styles.imageLayer, {left: rect.x, top: rect.y, width: rect.width, height: rect.height}]}>
       <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode}/>
     </View>}
   </Pressable>;

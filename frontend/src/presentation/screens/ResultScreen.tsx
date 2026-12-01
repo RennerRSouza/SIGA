@@ -5,12 +5,13 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { MODEL_CATALOG, useDevAnalysisOptions } from '../../core/ai/devLabConfig';
+import { useDevAnalysisOptions } from '../../core/ai/devLabConfig';
 import { CLASS_NAMES } from '../../core/ai/modelConfig';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
@@ -23,6 +24,7 @@ import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
 import { RootStackParamList } from '../navigation/types';
+import {DENSITY_LABELS, MODEL_LABELS} from '../utils/analysisLabels';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
@@ -30,6 +32,7 @@ export function ResultScreen({ route, navigation }: Props) {
   const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
   const [devOptions] = useDevAnalysisOptions();
   const [editorOpen, setEditorOpen] = useState(false);
+  const [showMarkers, setShowMarkers] = useState(true);
 
   const {
     state,
@@ -118,10 +121,10 @@ export function ResultScreen({ route, navigation }: Props) {
     c => c.label !== 'table_joint',
   );
   const methodActive = resultado.method ?? devOptions.method;
-  const modeLabel =
+  const density =
     methodActive === 'sahi'
-      ? `SAHI ${(resultado.sahiMode ?? devOptions.sahi.mode).toUpperCase()}`
-      : 'Padrão';
+      ? resultado.sahiMode ?? devOptions.sahi.mode
+      : 'standard';
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
@@ -129,7 +132,7 @@ export function ResultScreen({ route, navigation }: Props) {
         {tarefa && <Text style={styles.muted}>{tarefa.etapa} · {tarefa.titulo}</Text>}
 
         <Text style={styles.muted}>
-          {MODEL_CATALOG[resultado.modelKey ?? devOptions.modelKey].shortLabel} · {modeLabel}
+          {MODEL_LABELS[resultado.modelKey ?? devOptions.modelKey]} · Densidade {DENSITY_LABELS[density].toLowerCase()}
         </Text>
         <View style={styles.imageWrapper}>
           <DetectionPreview
@@ -138,8 +141,13 @@ export function ResultScreen({ route, navigation }: Props) {
             cameraPitch={cameraPitch}
             frame={resultado.frame}
             layoutMode={devOptions.markerLayoutMode}
+            showMarkers={showMarkers}
             onOpen={() => setEditorOpen(true)}
           />
+        </View>
+        <View style={styles.markerControl}>
+          <Text style={styles.muted}>Mostrar marcadores</Text>
+          <Switch accessibilityLabel="Mostrar marcadores" value={showMarkers} onValueChange={setShowMarkers} />
         </View>
         <Text style={styles.muted}>
           Toque na imagem para revisar as detecções.
@@ -238,6 +246,7 @@ export function ResultScreen({ route, navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
+  markerControl: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   containerFlex: { flex: 1 },
   content: { padding: theme.spacing.md, gap: theme.spacing.md, paddingBottom: 40 },
   center: {

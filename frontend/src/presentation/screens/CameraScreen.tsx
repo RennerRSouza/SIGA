@@ -2,13 +2,14 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import React, { useEffect, useState } from 'react';
 import { Alert, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Camera, useCameraDevice, useCameraPermission, usePhotoOutput } from 'react-native-vision-camera';
-import {ModelKey, useDevAnalysisOptions} from '../../core/ai/devLabConfig';
+import {useDevAnalysisOptions} from '../../core/ai/devLabConfig';
 import { pickImage } from '../../core/gallery/pickImage';
 import { theme } from '../../core/theme';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useAppLocation } from '../hooks/useAppLocation';
 import { useCameraAngle } from '../hooks/useCameraAngle';
 import { RootStackParamList } from '../navigation/types';
+import {DENSITY_LABELS, MODEL_LABELS} from '../utils/analysisLabels';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Camera'>;
 
@@ -106,11 +107,7 @@ export function CameraScreen({ navigation, route }: Props) {
   // TELA DE PRÉ-VISUALIZAÇÃO (TSK-08)
   if (previewImage) {
     const activeKey = devOptions.method === 'standard' ? 'standard' : devOptions.sahi.mode;
-    const methodChips: Array<{key: 'standard' | '2x2' | 'top3x2'; title: string}> = [
-      {key: 'standard', title: 'Padrão'},
-      {key: '2x2', title: 'SAHI 2×2'},
-      {key: 'top3x2', title: 'SAHI Topo 3×2'},
-    ];
+    const densityOptions = ['standard', '2x2', 'top3x2'] as const;
     return (
       <View style={styles.previewContainer}>
         <Image source={{ uri: previewImage }} style={styles.previewImage} resizeMode="contain" />
@@ -118,21 +115,18 @@ export function CameraScreen({ navigation, route }: Props) {
           <View style={styles.optionRow}>
             <Text style={styles.optionLabel}>Modelo</Text>
             <View style={styles.optionChips}>
-              {([
-                {key: 'yolo26s', title: 'YOLO Small'},
-                {key: 'yolo26n', title: 'YOLO Nano'},
-              ] as Array<{key: ModelKey; title: string}>).map(model => {
-                const active = devOptions.modelKey === model.key;
+              {(['yolo26s', 'yolo26n'] as const).map(key => {
+                const active = devOptions.modelKey === key;
                 return (
                   <TouchableOpacity
-                    key={model.key}
+                    key={key}
                     accessibilityRole="button"
                     accessibilityState={{selected: active}}
                     style={[styles.modeChip, active && styles.modeChipActive]}
-                    onPress={() => updateDevOptions({modelKey: model.key})}
+                    onPress={() => updateDevOptions({modelKey: key})}
                     activeOpacity={0.8}>
                     <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                      {model.title}
+                      {MODEL_LABELS[key]}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -140,44 +134,20 @@ export function CameraScreen({ navigation, route }: Props) {
             </View>
           </View>
           <View style={styles.optionRow}>
-            <Text style={styles.optionLabel}>Análise</Text>
+            <Text style={styles.optionLabel}>Densidade de objetos</Text>
             <View style={styles.optionChips}>
-              {methodChips.map(chip => {
-                const active = activeKey === chip.key;
+              {densityOptions.map(key => {
+                const active = activeKey === key;
                 return (
                   <TouchableOpacity
-                    key={chip.key}
+                    key={key}
                     accessibilityRole="button"
                     accessibilityState={{selected: active}}
                     style={[styles.modeChip, active && styles.modeChipActive]}
-                    onPress={() => selectPreviewMode(chip.key)}
+                    onPress={() => selectPreviewMode(key)}
                     activeOpacity={0.8}>
                     <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                      {chip.title}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-          <View style={styles.optionRow}>
-            <Text style={styles.optionLabel}>Marcadores</Text>
-            <View style={styles.optionChips}>
-              {([
-                {key: 'zigzag', title: 'Zigzag'},
-                {key: 'straight', title: 'Linha reta'},
-              ] as const).map(layout => {
-                const active = devOptions.markerLayoutMode === layout.key;
-                return (
-                  <TouchableOpacity
-                    key={layout.key}
-                    accessibilityRole="button"
-                    accessibilityState={{selected: active}}
-                    style={[styles.modeChip, active && styles.modeChipActive]}
-                    onPress={() => updateDevOptions({markerLayoutMode: layout.key})}
-                    activeOpacity={0.8}>
-                    <Text style={[styles.modeChipText, active && styles.modeChipTextActive]}>
-                      {layout.title}
+                      {DENSITY_LABELS[key]}
                     </Text>
                   </TouchableOpacity>
                 );
