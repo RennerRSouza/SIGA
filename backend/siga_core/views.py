@@ -74,8 +74,16 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     agora = timezone.now()
 
     dispositivo = DispositivoMovel.objects.filter(
-        uuid_dispositivo=device_uuid
+        empresa=empresa,
+        usuario_responsavel=usuario,
+        uuid_dispositivo=device_uuid,
     ).first()
+    if dispositivo is None:
+        dispositivo = DispositivoMovel.objects.filter(
+            empresa=empresa,
+            usuario_responsavel__isnull=True,
+            uuid_dispositivo=device_uuid,
+        ).first()
 
     if dispositivo:
         validar_vinculo_dispositivo(dispositivo, usuario)
@@ -106,10 +114,10 @@ def registrar_e_verificar_dispositivo(usuario, device_uuid, device_model=''):
     )
 
     dispositivo, criado = DispositivoMovel.objects.get_or_create(
+        empresa=empresa,
+        usuario_responsavel=usuario,
         uuid_dispositivo=device_uuid,
         defaults={
-            'empresa': empresa,
-            'usuario_responsavel': usuario,
             'modelo': modelo_limpo,
             'status_autorizacao': status_inicial,
             'ultima_atuacao': agora,
@@ -253,6 +261,8 @@ class LoginMobileAPIView(APIView):
         return Response(
             {
                 "usuario": usuario.username,
+                "usuario_id": str(usuario.pk),
+                "empresa_id": str(usuario.empresa_id),
                 "nome": usuario.get_full_name() or usuario.username,
                 "tipo_operador": usuario.tipo_operador,
                 "regra_operacional": mobile_policy(usuario),
@@ -320,7 +330,7 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                 if existing:
                     return self.resposta_reenvio(existing, request.user)
                 etapas = pedido.inventarios_locacao.exclude(
-                    status_auditoria=Inventario.StatusAuditoria.REJEITADO,
+                    status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
                 ).values_list('etapa_locacao', 'status_auditoria')
                 if any(fase == etapa for fase, _ in etapas):
                     return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
@@ -409,9 +419,34 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
         }, status=status.HTTP_201_CREATED)
 
 
+class RevogarInventarioAPIView(MobileDeviceAPIView):
+    def post(self, request, pk):
+        estados = Inventario.StatusAuditoria
+        with transaction.atomic():
+            lote = get_object_or_404(
+                Inventario.objects.select_for_update(), pk=pk,
+                empresa_id=request.user.empresa_id, usuario_id=request.user.pk,
+            )
+            if lote.status_auditoria == estados.REVOGADO:
+                return Response({'id': str(lote.pk), 'status': estados.REVOGADO})
+            if lote.status_auditoria not in (estados.EM_ANALISE, estados.DIVERGENTE):
+                return Response({'error': 'O lote já tem parecer definitivo.'}, status=409)
+            lote.status_auditoria = estados.REVOGADO
+            lote.save(update_fields=['status_auditoria'])
+            HistoricoEvento.objects.create(
+                empresa_id=lote.empresa_id, autor=request.user, solicitacao_vinculada=lote.solicitacao,
+                tipo_origem=HistoricoEvento.TipoOrigem.APP_MOBILE,
+                canal=HistoricoEvento.CanalComunicacao.INTERNO, acao='ENVIO_REVOGADO_PELO_OPERADOR',
+                payload={'inventario': str(lote.pk)},
+            )
+        return Response({'id': str(lote.pk), 'status': estados.REVOGADO})
+
+
 class CatalogoAtivosAPIView(MobileDeviceAPIView):
     def get(self, request):
-        assets = request.user.empresa.classes_ativos.values('id', 'nome_classe', 'codigo_yolo', 'categoria')
+        assets = request.user.empresa.classes_ativos.filter(somente_manual=False).values(
+            'id', 'nome_classe', 'codigo_yolo', 'categoria',
+        )
         return Response(list(assets))
 
 
@@ -523,15 +558,7 @@ class SigaLoginView(auth_views.LoginView):
             if header_uuid:
                 device_uuid = header_uuid
             elif post_uuid:
-                # Se o UUID veio do navegador (WEB-...), garante escopo por usuário
-                # caso outro usuário da mesma máquina já tenha usado esse navegador
-                conflito_outro_usuario = DispositivoMovel.objects.filter(
-                    uuid_dispositivo=post_uuid
-                ).exclude(usuario_responsavel=usuario).exists()
-                if conflito_outro_usuario:
-                    device_uuid = f"{post_uuid}-{usuario.username.upper()}"
-                else:
-                    device_uuid = post_uuid
+                device_uuid = post_uuid
             else:
                 ua = self.request.META.get('HTTP_USER_AGENT', 'web')
                 ip = self.request.META.get('REMOTE_ADDR', '127.0.0.1')
@@ -856,10 +883,10 @@ class AuditoriaInventarioView(CompanyManagerMixin, View):
             if not parecer or acao not in {'APROVAR', 'REJEITAR'}:
                 messages.error(request, "Informe um parecer e selecione aprovação ou rejeição.")
                 return redirect('inventario_auditar', inventario_id=inventario_id)
-            if inventario.status_auditoria in (
-                Inventario.StatusAuditoria.APROVADO, Inventario.StatusAuditoria.REJEITADO,
+            if inventario.status_auditoria not in (
+                Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE,
             ):
-                messages.info(request, 'Este inventário já tem um parecer definitivo.')
+                messages.info(request, inventario.get_status_auditoria_display())
                 return redirect('inventario_auditar', inventario_id=inventario_id)
             novo_status = (
                 Inventario.StatusAuditoria.APROVADO if acao == 'APROVAR'

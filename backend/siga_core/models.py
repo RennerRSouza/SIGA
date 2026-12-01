@@ -112,7 +112,7 @@ class DispositivoMovel(models.Model):
         Usuario, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='dispositivos', verbose_name="Usuário Responsável"
     )
-    uuid_dispositivo = models.CharField(max_length=100, unique=True)
+    uuid_dispositivo = models.CharField(max_length=100, db_index=True)
     modelo = models.CharField(max_length=100, blank=True)
     status_autorizacao = models.CharField(
         max_length=20, choices=StatusAutorizacao.choices, default=StatusAutorizacao.AUTORIZADO
@@ -120,6 +120,14 @@ class DispositivoMovel(models.Model):
     data_registro = models.DateTimeField(default=timezone.now, verbose_name="Data de Registro")
     ultima_atuacao = models.DateTimeField(default=timezone.now, verbose_name="Última Atuação")
     reativado_em = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['empresa', 'usuario_responsavel', 'uuid_dispositivo'],
+                name='unique_dispositivo_por_usuario_empresa',
+            ),
+        ]
 
     def bloqueado_por_inatividade(self, usuario=None, empresa=None):
         usuario = usuario or self.usuario_responsavel
@@ -151,6 +159,7 @@ class ClasseAtivo(models.Model):
     empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='classes_ativos')
     nome_classe = models.CharField(max_length=100, help_text="Ex: Mesa Bistrô, Gradil")
     codigo_yolo = models.CharField(max_length=50, blank=True, help_text="Identificador interno para a IA")
+    somente_manual = models.BooleanField(default=False, verbose_name='Ativo sem contagem por IA')
     categoria = models.CharField(max_length=100, blank=True)
     descricao = models.TextField(blank=True, default='', verbose_name="Descrição do Ativo")
     imagem_referencia = models.ImageField(upload_to='ativos_referencia/', null=True, blank=True)
@@ -162,7 +171,9 @@ class ClasseAtivo(models.Model):
         unique_together = ('empresa', 'nome_classe')
 
     def save(self, *args, **kwargs):
-        if not self.codigo_yolo and self.nome_classe:
+        if self.somente_manual:
+            self.codigo_yolo = ''
+        elif not self.codigo_yolo and self.nome_classe:
             from django.utils.text import slugify
             self.codigo_yolo = slugify(self.nome_classe).replace('-', '_')
         super().save(*args, **kwargs)
@@ -179,6 +190,7 @@ class Inventario(models.Model):
         DEVOLUCAO = 'DEVOLUCAO', 'Retirada / devolução'
 
     class StatusAuditoria(models.TextChoices):
+        REVOGADO = 'REVOGADO', 'Envio revogado pelo operador'
         APROVADO = 'APROVADO', 'Aprovado'
         REJEITADO = 'REJEITADO', 'Rejeitado'
         EM_ANALISE = 'EM_ANALISE', 'Em Análise'

@@ -14,6 +14,7 @@ from siga_core.views import (
     # API Mobile (IA)
     LoginMobileAPIView,
     SincronizacaoAPIView,
+    RevogarInventarioAPIView,
     CatalogoAtivosAPIView,
     RegraOperacionalMobileAPIView,
     TarefasMobileAPIView,
@@ -119,6 +120,7 @@ if settings.MOBILE_API_ENABLED:
         path('api-auth/', include('rest_framework.urls')),
         path('api/login/', LoginMobileAPIView.as_view(), name='api_login'),
         path('api/sincronizar/', SincronizacaoAPIView.as_view(), name='api_sincronizar'),
+        path('api/inventarios/<uuid:pk>/revogar/', RevogarInventarioAPIView.as_view(), name='api_inventario_revogar'),
         path('api/catalogo/', CatalogoAtivosAPIView.as_view(), name='api_catalogo'),
         path('api/regras/', RegraOperacionalMobileAPIView.as_view(), name='api_regras'),
         path('api/tarefas/', TarefasMobileAPIView.as_view(), name='api_tarefas'),

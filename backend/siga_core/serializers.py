@@ -97,7 +97,7 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
             if codigo.casefold() == 'table_joint':
                 codigo = 'mesa_bistro'
             # Valida se a classe pertence ao catálogo da Empresa
-            catalogo = ClasseAtivo.objects.filter(empresa=empresa)
+            catalogo = ClasseAtivo.objects.filter(empresa=empresa, somente_manual=False)
             normalizado = slugify(codigo).replace('-', '_')
             classe_ativo = (
                 catalogo.filter(codigo_yolo__iexact=codigo).first()

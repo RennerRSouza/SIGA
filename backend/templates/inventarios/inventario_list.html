@@ -140,6 +140,8 @@
                     </span>
                   {% elif inv.status_auditoria == 'REJEITADO' %}
                     <span class="badge bg-dark">Rejeitado</span>
+                  {% elif inv.status_auditoria == 'REVOGADO' %}
+                    <span class="badge bg-danger">{{ inv.get_status_auditoria_display }}</span>
                   {% else %}
                     <span class="badge bg-warning text-dark">Em Análise</span>
                   {% endif %}

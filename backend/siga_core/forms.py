@@ -86,12 +86,12 @@ class ClasseAtivoForm(forms.ModelForm):
     class Meta:
         model = ClasseAtivo
         fields = [
-            'nome_classe', 'codigo_yolo', 'categoria', 'descricao',
+            'nome_classe', 'somente_manual', 'codigo_yolo', 'categoria', 'descricao',
             'limite_minimo_itens', 'limite_maximo_itens', 'estoque_total', 'imagem_referencia'
         ]
         labels = {
             'nome_classe': 'Nome do Ativo',
-            'codigo_yolo': 'Código da classe no aplicativo (opcional)',
+            'codigo_yolo': 'Objeto reconhecido pela IA',
             'categoria': 'Categoria',
             'descricao': 'Descrição do Ativo (Opcional)',
             'limite_minimo_itens': 'Qtd. Mínima por Solicitação',
@@ -106,6 +106,12 @@ class ClasseAtivoForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         for field in self.fields.values():
             field.widget.attrs.setdefault('class', 'form-control')
+        self.fields['codigo_yolo'].widget.attrs['list'] = 'catalogo-ia'
+        self.fields['somente_manual'].widget.attrs['class'] = 'form-check-input'
+        from .catalogo_ia import CLASSES_IA
+        self.catalogo_ia = CLASSES_IA
+        if not self.instance.pk:
+            self.initial.setdefault('somente_manual', True)
 
     def clean_imagem_referencia(self):
         image = self.cleaned_data.get('imagem_referencia')
@@ -125,7 +131,12 @@ class ClasseAtivoForm(forms.ModelForm):
         return name
 
     def clean_codigo_yolo(self):
+        from .catalogo_ia import CLASSES_POR_CODIGO
+        if self.cleaned_data.get('somente_manual'):
+            return ''
         code = self.cleaned_data['codigo_yolo'].strip().lower()
+        if code and code not in CLASSES_POR_CODIGO and code != self.instance.codigo_yolo:
+            raise ValidationError('Selecione um objeto do catálogo de IA.')
         if code and self.instance.empresa_id and ClasseAtivo.objects.filter(
             empresa_id=self.instance.empresa_id, codigo_yolo__iexact=code,
         ).exclude(pk=self.instance.pk).exists():

@@ -82,6 +82,8 @@
       </span>
     {% elif inventario.status_auditoria == 'REJEITADO' %}
       <span class="badge bg-dark fs-6 p-2">Rejeitado</span>
+    {% elif inventario.status_auditoria == 'REVOGADO' %}
+      <span class="badge bg-danger fs-6 p-2">{{ inventario.get_status_auditoria_display }}</span>
     {% else %}
       <span class="badge bg-warning text-dark fs-6 p-2">Em Análise</span>
     {% endif %}

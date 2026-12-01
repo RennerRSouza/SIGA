@@ -41,10 +41,18 @@
           </div>
 
           <div class="mb-3">
+            <div class="form-check mb-2">
+              {{ form.somente_manual }} {{ form.somente_manual.label_tag }}
+            </div>
             {{ form.codigo_yolo.label_tag }}
             {{ form.codigo_yolo }}
             {{ form.codigo_yolo.errors }}
-            <div class="form-text">Use o código da classe detectada pelo app, como gradil, black_fold_table, brown_fold_table ou table_joint.</div>
+            <datalist id="catalogo-ia">
+              {% for classe in form.catalogo_ia %}
+                <option value="{{ classe.codigo }}">{{ classe.nome }} · {{ classe.rotulo }}</option>
+              {% endfor %}
+            </datalist>
+            <div class="form-text">Busque pelo nome do objeto. Para vincular à IA, desmarque a opção de ativo manual.</div>
           </div>
 
           <div class="mb-3">

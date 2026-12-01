@@ -167,6 +167,25 @@ class WebAdminFlowTests(TestCase):
         self.assertRedirects(response, reverse('ativo_list'))
         self.assertTrue(ClasseAtivo.objects.filter(empresa=self.manager.empresa, nome_classe='Mesa').exists())
 
+    def test_ai_catalog_preserves_class_codes_and_excludes_manual_assets(self):
+        self.client.force_login(self.manager)
+        url = reverse('ativo_novo')
+        self.assertContains(self.client.get(url), 'efficientdet_lite2_61')
+        form = {'limite_minimo_itens': 1, 'limite_maximo_itens': 10}
+        self.assertRedirects(self.client.post(url, {
+            **form, 'nome_classe': 'Cadeira branca', 'codigo_yolo': 'efficientdet_lite2_61',
+        }), reverse('ativo_list'))
+        self.assertRedirects(self.client.post(url, {
+            **form, 'nome_classe': 'Prateleira', 'somente_manual': 'on', 'codigo_yolo': 'efficientdet_lite2_61',
+        }), reverse('ativo_list'))
+        manual = ClasseAtivo.objects.get(empresa=self.manager.empresa, nome_classe='Prateleira')
+        self.assertEqual(manual.codigo_yolo, '')
+        api = APIClient()
+        api.force_authenticate(self.manager)
+        payload = api.get(reverse('api_catalogo')).data
+        self.assertIn('efficientdet_lite2_61', {item['codigo_yolo'] for item in payload})
+        self.assertNotIn('Prateleira', {item['nome_classe'] for item in payload})
+
     def test_media_cannot_be_read_outside_the_company(self):
         with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
             item = self.inventory.itens.get()
@@ -211,6 +230,26 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(client.post(url, data, format='json').status_code, 404)
         inventory.refresh_from_db()
         self.assertEqual(inventory.empresa_id, self.manager.empresa_id)
+
+    def test_revocation_preserves_inventory_and_blocks_audit(self):
+        url = reverse('api_inventario_revogar', args=[self.inventory.pk])
+        api = APIClient()
+        api.force_authenticate(self.other_manager)
+        self.assertEqual(api.post(url).status_code, 404)
+        api.force_authenticate(self.manager)
+        for _ in range(2):
+            self.assertEqual(api.post(url).data['status'], 'REVOGADO')
+        self.assertEqual(HistoricoEvento.objects.filter(acao='ENVIO_REVOGADO_PELO_OPERADOR').count(), 1)
+        self.client.force_login(self.manager)
+        self.assertContains(self.client.get(self.audit_url), 'Envio revogado pelo operador')
+        self.client.post(self.audit_url, {'acao': 'APROVAR', 'parecer': 'Parecer tardio'})
+        self.inventory.refresh_from_db()
+        self.assertEqual(self.inventory.status_auditoria, Inventario.StatusAuditoria.REVOGADO)
+        self.assertTrue(self.inventory.itens.exists())
+        self.assertFalse(LogAuditoria.objects.filter(inventario=self.inventory).exists())
+        self.inventory.status_auditoria = Inventario.StatusAuditoria.APROVADO
+        self.inventory.save(update_fields=['status_auditoria'])
+        self.assertEqual(api.post(url).status_code, 409)
 
     def test_mobile_table_joint_matches_the_default_bistro_in_its_company(self):
         client = APIClient()
@@ -266,8 +305,67 @@ class WebAdminFlowTests(TestCase):
             payload['itens'][0]['foto_base64'] = 'invalid!'
             self.assertEqual(client.post(reverse('api_sincronizar'), payload, format='json', **device).status_code, 422)
 
-        client.force_authenticate(self.other_manager)
-        self.assertEqual(client.get(reverse('api_regras'), **device).status_code, 403)
+        # Mesmo UUID de celular deve aceitar outro usuário/empresa com registro independente (multiusuário / terceirizado)
+        other_login = client.post(reverse('api_login'), {
+            'username': self.other_manager.username,
+            'password': 'test-example-R7m3hv',
+        }, format='json', **device)
+        self.assertEqual(other_login.status_code, 200)
+        self.assertEqual(other_login.data['usuario_id'], str(self.other_manager.pk))
+        self.assertEqual(other_login.data['empresa_id'], str(self.other_manager.empresa_id))
+        self.assertEqual(DispositivoMovel.objects.filter(uuid_dispositivo='mobile-contract-test').count(), 2)
+
+    @override_settings(MOBILE_DEVICE_REQUIRED=True)
+    def test_same_device_uuid_supports_multiple_users_and_companies_independently(self):
+        shared_device = {'HTTP_X_DEVICE_UUID': 'ANDROID-SHARED-01', 'HTTP_X_DEVICE_MODEL': 'Pixel Shared'}
+        employee_a = Usuario.objects.create_user(
+            username='operador-multi', password='test-example-F9z2kp',
+            empresa=self.manager.empresa, tipo_operador='FUNCIONARIO',
+        )
+        contractor_b = Usuario.objects.create_user(
+            username='terceirizado-b', password='test-example-F9z2kp',
+            empresa=self.other_manager.empresa, tipo_operador='TERCEIRIZADO',
+        )
+        client = APIClient()
+        for user in (self.manager, employee_a, contractor_b):
+            response = client.post(reverse('api_login'), {
+                'username': user.username,
+                'password': 'test-example-F9z2kp',
+            }, format='json', **shared_device)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data['usuario_id'], str(user.pk))
+            self.assertEqual(response.data['empresa_id'], str(user.empresa_id))
+            self.assertEqual(response.data['dispositivo']['status_autorizacao'], 'AUTORIZADO')
+
+        self.assertEqual(DispositivoMovel.objects.filter(uuid_dispositivo='ANDROID-SHARED-01').count(), 3)
+
+        # Bloquear na empresa A para o gestor não bloqueia o operador da empresa A nem o terceirizado da empresa B
+        dev_manager = DispositivoMovel.objects.get(
+            empresa=self.manager.empresa, usuario_responsavel=self.manager, uuid_dispositivo='ANDROID-SHARED-01',
+        )
+        self.client.force_login(self.manager)
+        self.client.post(reverse('dispositivo_status', args=[dev_manager.pk]), {'acao': 'BLOQUEAR'})
+
+        blocked = client.post(reverse('api_login'), {
+            'username': self.manager.username,
+            'password': 'test-example-F9z2kp',
+        }, format='json', **shared_device)
+        self.assertEqual(blocked.status_code, 403)
+
+        for allowed_user in (employee_a, contractor_b):
+            ok = client.post(reverse('api_login'), {
+                'username': allowed_user.username,
+                'password': 'test-example-F9z2kp',
+            }, format='json', **shared_device)
+            self.assertEqual(ok.status_code, 200)
+
+        # Um 2º UUID diferente para o mesmo usuário continua nascendo PENDENTE até homologação
+        second_device = client.post(reverse('api_login'), {
+            'username': employee_a.username,
+            'password': 'test-example-F9z2kp',
+        }, format='json', HTTP_X_DEVICE_UUID='ANDROID-OTHER-02')
+        self.assertEqual(second_device.status_code, 403)
+        self.assertEqual(second_device.data['status_autorizacao'], 'PENDENTE')
 
     @override_settings(PUBLIC_SIGNUP=True)
     def test_public_signup_initializes_company_and_manager(self):
