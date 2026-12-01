@@ -90,6 +90,8 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
 
         for item in itens_data:
             codigo = item.get('classe_codigo')
+            if codigo.casefold() == 'table_joint':
+                codigo = 'mesa_bistro'
             # Valida se a classe pertence ao catálogo da Empresa
             classe_ativo = ClasseAtivo.objects.filter(
                 empresa=empresa,

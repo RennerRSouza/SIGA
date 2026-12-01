@@ -136,6 +136,24 @@ class WebAdminFlowTests(TestCase):
         inventory.refresh_from_db()
         self.assertEqual(inventory.empresa_id, self.manager.empresa_id)
 
+    def test_mobile_table_joint_matches_the_default_bistro_in_its_company(self):
+        client = APIClient()
+        client.force_authenticate(self.manager)
+        bistro = ClasseAtivo.objects.get(empresa=self.manager.empresa, codigo_yolo='mesa_bistro')
+        now = timezone.now().isoformat()
+        data = {
+            'id': str(uuid4()), 'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': 'table_joint', 'qtd_detectada_ia': 28, 'qtd_confirmada_humano': 28}],
+        }
+        url = reverse('api_sincronizar')
+        self.assertEqual(client.post(url, data, format='json').status_code, 201)
+        item = ItemInventario.objects.get(inventario_id=data['id'])
+        self.assertEqual(item.classe_ativo_id, bistro.pk)
+        self.assertEqual(item.qtd_confirmada_humano, 28)
+        data['id'] = str(uuid4())
+        data['itens'][0]['classe_codigo'] = 'Brown-Fold-Table'
+        self.assertEqual(client.post(url, data, format='json').status_code, 422)
+
     @override_settings(MOBILE_DEVICE_REQUIRED=True)
     def test_mobile_contract_with_device_rules_and_photo(self):
         device = {'HTTP_X_DEVICE_UUID': 'mobile-contract-test'}
