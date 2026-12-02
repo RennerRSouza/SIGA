@@ -1,17 +1,20 @@
+import {findAnalysisObject} from '../../core/ai/analysisCatalog';
+
 const OBJECT_NAMES = new Map([
-  ['Black-Fold-Table', 'Mesa Preta'],
-  ['Brown-Fold-Table', 'Mesa Marrom'],
-  ['table_joint', 'Mesa Marrom'],
+  ['Black-Fold-Table', 'Bistrô Preto'],
+  ['black_fold_table', 'Bistrô Preto'],
+  ['Brown-Fold-Table', 'Bistrô Marrom'],
+  ['table_joint', 'Bistrô Marrom'],
   ['Gradil', 'Gradil'],
-  ['mesa_bistro', 'Mesa Bistrô'],
+  ['mesa_bistro', 'Bistrô Marrom'],
 ]);
 
 export function objectDisplayName(label: string) {
-  return OBJECT_NAMES.get(label) ?? label;
+  return OBJECT_NAMES.get(label) ?? findAnalysisObject(label)?.nome ?? label;
 }
 
 export function additionDisplayName(label: string) {
-  return label === 'Brown-Fold-Table' ? 'Bistrô marrom' : objectDisplayName(label);
+  return objectDisplayName(label);
 }
 
 export function groupObjectCounts(counts: Record<string, number>, labels = Object.keys(counts)) {

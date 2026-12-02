@@ -4,7 +4,7 @@ describe('contagem exibida por objeto', () => {
   it('soma as junções e os bistrôs marrons em uma única linha e preserva o total', () => {
     const counts = {table_joint: 7, 'Brown-Fold-Table': 3, 'Black-Fold-Table': 2, Gradil: 1};
     expect(groupObjectCounts(counts).map(([label, count]) => [objectDisplayName(label), count]))
-      .toEqual([['Mesa Marrom', 10], ['Mesa Preta', 2], ['Gradil', 1]]);
+      .toEqual([['Bistrô Marrom', 10], ['Bistrô Preto', 2], ['Gradil', 1]]);
   });
 
   it('aceita uma única origem e não duplica classes repetidas no placar', () => {
