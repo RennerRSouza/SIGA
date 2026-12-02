@@ -1,26 +1,76 @@
 import React, {useState} from 'react';
+import {useFocusEffect} from '@react-navigation/native';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
   Image,
   Linking,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import {container} from '../../core/di/container';
 import {theme} from '../../core/theme';
 import {maxDivergence} from '../../core/utils/detectionEditorState';
+import {formatarDataHoraPtBr, formatarDataPtBr} from '../utils/dateFormat';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 import {useHistorico} from '../hooks/useHistorico';
 
 export function HistoryScreen() {
   const {items, recarregar} = useHistorico();
   const [sincronizando, setSincronizando] = useState(false);
+  const [classe, setClasse] = useState('');
+  const [status, setStatus] = useState('');
+  const [data, setData] = useState('');
+  const [empresa, setEmpresa] = useState(false);
+  useFocusEffect(React.useCallback(() => {
+    let ativo = true;
+    container.configDs.carregarConfig().then(cfg => {
+      if (!ativo) return;
+      const conectado = Boolean(cfg.escopo);
+      setEmpresa(conectado);
+      if (!conectado) setStatus('');
+    }).catch(() => undefined);
+    return () => { ativo = false; };
+  }, []));
 
-  const pendentesCount = items.filter(i => !i.sincronizado).length;
+  const classes = [...new Set(items.flatMap(item =>
+    groupObjectCounts(item.porClasse, [...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada ?? {})])
+      .map(([label]) => label),
+  ))].sort((a, b) => objectDisplayName(a).localeCompare(objectDisplayName(b)));
+  const filtrados = items.filter(item => {
+    const dia = formatarDataPtBr(item.criadoEm);
+    const itemStatus = item.estadoEnvio === 'revogado' ? 'revogado' : item.sincronizado ? 'enviado' : 'pendente';
+    const temClasse = !classe || groupObjectCounts(item.porClasse, [
+      ...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada ?? {}),
+    ]).some(([label]) => label === classe);
+    return temClasse && (!status || status === itemStatus) && dia.includes(data.trim());
+  });
+
+  const pendentesCount = items.filter(i => !i.sincronizado && i.estadoEnvio !== 'revogado').length;
+  const revogadosCount = items.filter(i => i.estadoEnvio === 'revogado').length;
+
+  const alterarEnvio = (id: string, revogar: boolean) => {
+    Alert.alert(revogar ? 'Cancelar envio?' : 'Excluir contagem?', revogar
+      ? 'O lote continuará registrado no Histórico e na auditoria web.'
+      : 'A contagem será removida do Histórico deste aparelho.', [
+      {text: 'Voltar', style: 'cancel'},
+      {text: revogar ? 'Cancelar envio' : 'Excluir', style: 'destructive', onPress: async () => {
+        try {
+          if (revogar) await container.repo.revogarEnvio(id);
+          else if (!await container.repo.excluirPendente(id)) throw new Error('O estado do envio mudou.');
+        } catch (error) {
+          Alert.alert('Não foi possível concluir', error instanceof Error ? error.message : String(error));
+        } finally {
+          await recarregar();
+        }
+      }},
+    ]);
+  };
 
   const abrirNoMaps = (lat?: number | null, lng?: number | null) => {
     if (lat && lng) {
@@ -37,10 +87,17 @@ export function HistoryScreen() {
         const detalheRegra = regra
           ? `\nRegra v${regra.versao}: auditoria ${regra.toleranciaErroIaPct}% | máx. ${regra.limiteEdicaoManualPct}%.`
           : '';
-        Alert.alert(
-          'Tudo em dia',
-          `Todas as contagens já estão sincronizadas com o servidor SIGA.${detalheRegra}`,
-        );
+        if (revogadosCount > 0) {
+          Alert.alert(
+            'Sem envios pendentes',
+            `Não há contagens pendentes de envio (${revogadosCount} envio(s) desincronizado(s) permanece(m) no histórico).${detalheRegra}`,
+          );
+        } else {
+          Alert.alert(
+            'Tudo em dia',
+            `Todas as contagens já estão sincronizadas com o servidor SIGA.${detalheRegra}`,
+          );
+        }
         return;
       }
 
@@ -68,11 +125,11 @@ export function HistoryScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.syncHeader}>
+      {empresa && <View style={styles.syncHeader}>
         <TouchableOpacity
           style={[
             styles.syncButton,
-            pendentesCount === 0 && styles.syncButtonOk,
+            pendentesCount === 0 && (revogadosCount > 0 ? styles.syncButtonNeutral : styles.syncButtonOk),
             sincronizando && styles.syncButtonDisabled,
           ]}
           onPress={handleSincronizarPendentes}
@@ -83,32 +140,74 @@ export function HistoryScreen() {
             <Text style={styles.syncButtonText}>
               {pendentesCount > 0
                 ? `Sincronizar Pendentes (${pendentesCount})`
-                : 'Tudo Sincronizado'}
+                : revogadosCount > 0
+                  ? `Sem pendências (${revogadosCount} ${revogadosCount === 1 ? 'desincronizado' : 'desincronizados'})`
+                  : 'Tudo Sincronizado'}
             </Text>
           )}
         </TouchableOpacity>
-      </View>
+      </View>}
 
       <FlatList
-        data={items}
+        data={filtrados}
         keyExtractor={i => i.id}
         contentContainerStyle={styles.list}
-        ListEmptyComponent={<Text style={styles.muted}>Nenhuma contagem salva ainda.</Text>}
+        ListHeaderComponent={
+          <View style={styles.filters}>
+            <Text style={styles.muted}>Data da contagem</Text>
+            <TextInput
+              accessibilityLabel="Filtrar por data"
+              value={data}
+              onChangeText={setData}
+              placeholder="dd/mm/aaaa"
+              placeholderTextColor={theme.colors.muted}
+              style={styles.dateInput}
+            />
+            <Text style={styles.muted}>Classe do ativo</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {['', ...classes].map(value => (
+                <TouchableOpacity key={value} style={[styles.filter, classe === value && styles.filterActive]}
+                  accessibilityRole="button" accessibilityState={{selected: classe === value}} onPress={() => setClasse(value)}>
+                  <Text style={styles.filterText}>{value ? objectDisplayName(value) : 'Todas as classes'}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            {empresa && (
+              <>
+                <Text style={styles.muted}>Status do envio</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  {[['', 'Todos'], ['pendente', 'Pendentes'], ['enviado', 'Enviados'], ['revogado', 'Desincronizados']].map(([value, label]) => (
+                    <TouchableOpacity key={value} style={[styles.filter, status === value && styles.filterActive]}
+                      accessibilityRole="button" accessibilityState={{selected: status === value}} onPress={() => setStatus(value)}>
+                      <Text style={styles.filterText}>{label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </>
+            )}
+          </View>
+        }
+        ListEmptyComponent={<Text style={styles.muted}>{items.length ? 'Nenhuma contagem corresponde aos filtros.' : 'Nenhuma contagem salva ainda.'}</Text>}
         renderItem={({item}) => (
           <View style={styles.card}>
             <Image source={{uri: item.imageUri}} style={styles.thumb} />
             <View style={styles.flex}>
               <View style={styles.cardTopRow}>
                 <Text style={styles.total}>{item.totalConfirmado}</Text>
-                <View style={[styles.badge, item.sincronizado ? styles.badgeOk : styles.badgePendente]}>
-                  <Text style={[styles.badgeText, item.sincronizado ? styles.badgeTextOk : styles.badgeTextPendente]}>
-                    {item.sincronizado ? (item.evidencia?.tarefa ? 'Contagem enviada' : 'Sincronizado') : 'Pendente'}
+                <View style={[styles.badge, item.estadoEnvio === 'revogado' ? styles.badgeRevogado : item.sincronizado ? styles.badgeOk : styles.badgePendente]}>
+                  <Text style={[styles.badgeText, item.estadoEnvio === 'revogado' ? styles.danger : item.sincronizado ? styles.badgeTextOk : styles.badgeTextPendente]}>
+                    {!empresa ? 'Neste aparelho' : item.estadoEnvio === 'revogado' ? 'Desincronizado' : item.sincronizado ? 'Sincronizado' : item.estadoEnvio === 'incerto' ? 'Envio a confirmar' : 'Pendente'}
                   </Text>
                 </View>
               </View>
               <Text style={styles.muted}>
-                {new Date(item.criadoEm).toLocaleString()} • modelo {item.modeloVersao}
+                {formatarDataHoraPtBr(item.criadoEm)} • modelo {item.modeloVersao}
               </Text>
+              {(item.estadoEnvio !== 'revogado' && (item.estadoEnvio === 'pendente' || item.estadoEnvio === 'incerto' || item.sincronizado)) && (
+                <TouchableOpacity accessibilityRole="button" disabled={sincronizando} onPress={() => alterarEnvio(item.id, item.estadoEnvio !== 'pendente')}>
+                  <Text style={styles.danger}>{item.estadoEnvio === 'pendente' ? 'Excluir contagem' : 'Cancelar envio'}</Text>
+                </TouchableOpacity>
+              )}
 
               {item.evidencia?.tarefa && (
                 <Text style={styles.muted}>
@@ -169,6 +268,9 @@ const styles = StyleSheet.create({
   syncButtonOk: {
     backgroundColor: '#198754',
   },
+  syncButtonNeutral: {
+    backgroundColor: '#475569',
+  },
   syncButtonDisabled: {
     opacity: 0.7,
   },
@@ -178,6 +280,11 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   list: {padding: theme.spacing.md, gap: theme.spacing.sm},
+  filters: {gap: 6, marginBottom: theme.spacing.sm},
+  dateInput: {backgroundColor: theme.colors.surface, color: theme.colors.text, borderRadius: theme.radius.sm, paddingHorizontal: 10, paddingVertical: 7},
+  filter: {paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16, backgroundColor: theme.colors.surface, marginRight: 6, borderWidth: 1, borderColor: 'transparent'},
+  filterActive: {borderColor: theme.colors.primary},
+  filterText: {color: theme.colors.text},
   flex: {flex: 1},
   card: {
     flexDirection: 'row',
@@ -197,6 +304,8 @@ const styles = StyleSheet.create({
   badge: {paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999},
   badgeOk: {backgroundColor: '#DCFCE7'},
   badgePendente: {backgroundColor: '#FEF3C7'},
+  badgeRevogado: {backgroundColor: '#FEE2E2'},
+  danger: {color: '#B91C1C', fontWeight: '700'},
   badgeText: {fontSize: 11, fontWeight: '700'},
   badgeTextOk: {color: '#166534'},
   badgeTextPendente: {color: '#92400E'},

@@ -12,11 +12,13 @@ import {
 import {criarMarcadorManual} from '../../core/utils/marcadores';
 import {
   DEFAULT_REGRA_OPERACIONAL,
+  REGRA_LIVRE,
   RegraOperacionalLocal,
   estaDentroHorarioPermitido,
   formatarJanelaHorario,
 } from '../../data/datasources/AppConfigDataSource';
 import type {ContextoTarefa} from '../../domain/entities/Contagem';
+import type {AnalysisObject} from '../../core/ai/analysisCatalog';
 import {Detection} from '../../domain/entities/Detection';
 import {ResultadoContagem} from '../../domain/usecases/ContarObjetos';
 
@@ -25,19 +27,24 @@ type State =
   | {status: 'done'; resultado: ResultadoContagem}
   | {status: 'error'; message: string};
 
-export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
+export function useContagemFlow(imageUri: string, cameraPitch: number | null | undefined, objeto: AnalysisObject | null, escopo: string) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
-  const [regra, setRegra] = useState<RegraOperacionalLocal>(DEFAULT_REGRA_OPERACIONAL);
+  const [regra, setRegra] = useState<RegraOperacionalLocal>(REGRA_LIVRE);
   const [detections, setDetections] = useState<Detection[]>([]);
   const [runNonce, setRunNonce] = useState(0);
   const [runOptions, setRunOptions] = useState<DevAnalysisOptions>(() => getDevAnalysisOptions());
 
   useEffect(() => {
+    if (escopo === 'livre') {
+      setRegra(REGRA_LIVRE);
+      return;
+    }
     let ativo = true;
+    setRegra(DEFAULT_REGRA_OPERACIONAL);
     container.configDs
-      .carregarRegraOperacional()
+      .carregarRegraOperacional(escopo)
       .then(r => {
         if (ativo) {
           setRegra(r);
@@ -45,7 +52,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
       })
       .catch(() => undefined);
     container.syncApi
-      .sincronizarRegraOperacional()
+      .sincronizarRegraOperacional(escopo)
       .then(r => {
         if (ativo && r) {
           setRegra(r);
@@ -55,14 +62,15 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     return () => {
       ativo = false;
     };
-  }, []);
+  }, [escopo]);
 
   useEffect(() => {
+    if (!objeto) return;
     let cancelled = false;
     setState({status: 'processing'});
     setDetections([]);
     container.contarObjetos
-      .execute(imageUri, cameraPitch, runOptions)
+      .execute(imageUri, cameraPitch, runOptions, objeto)
       .then(resultado => {
         if (cancelled) {
           return;
@@ -74,7 +82,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     return () => {
       cancelled = true;
     };
-  }, [imageUri, cameraPitch, runNonce, runOptions]);
+  }, [imageUri, cameraPitch, runNonce, runOptions, objeto]);
 
   const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
     setJustificativa('');
@@ -105,7 +113,8 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
   const foraDoHorario = !estaDentroHorarioPermitido(regra);
 
   const salvar = useCallback(async (pitchCaptura?: number | null, cameraRoll?: number | null, latitude?: number | null,
-    longitude?: number | null, endereco?: string | null, tarefa?: ContextoTarefa) => {
+    longitude?: number | null, endereco?: string | null, tarefa?: ContextoTarefa,
+    fotoResultadoUri?: string) => {
     if (state.status !== 'done') {
       return;
     }
@@ -129,7 +138,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     try {
       await container.salvarContagem.execute({
         imageUri,
-        evidencia: {tarefa, marcacoes: detections.map(({box, maskBox}) => ({box, maskBox}))},
+        evidencia: {tarefa, fotoResultadoUri},
         resultado: state.resultado,
         totalConfirmado: confirmado,
         porClasseConfirmada,
@@ -140,7 +149,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
         latitude,
         longitude,
         endereco,
-      });
+      }, escopo);
     } finally {
       setSaving(false);
     }
@@ -155,6 +164,7 @@ export function useContagemFlow(imageUri: string, cameraPitch?: number | null) {
     exigeJustificativa,
     excedeLimiteManual,
     divergenciaPercentual,
+    escopo,
   ]);
 
   return {

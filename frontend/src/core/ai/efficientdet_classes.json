@@ -1,0 +1,562 @@
+[
+  {
+    "codigo": "efficientdet_lite2_0",
+    "nome": "Pessoa",
+    "rotulo": "person",
+    "modelo": "efficientdet_lite2",
+    "indice": 0
+  },
+  {
+    "codigo": "efficientdet_lite2_1",
+    "nome": "Bicicleta",
+    "rotulo": "bicycle",
+    "modelo": "efficientdet_lite2",
+    "indice": 1
+  },
+  {
+    "codigo": "efficientdet_lite2_2",
+    "nome": "Carro",
+    "rotulo": "car",
+    "modelo": "efficientdet_lite2",
+    "indice": 2
+  },
+  {
+    "codigo": "efficientdet_lite2_3",
+    "nome": "Motocicleta",
+    "rotulo": "motorcycle",
+    "modelo": "efficientdet_lite2",
+    "indice": 3
+  },
+  {
+    "codigo": "efficientdet_lite2_4",
+    "nome": "Avião",
+    "rotulo": "airplane",
+    "modelo": "efficientdet_lite2",
+    "indice": 4
+  },
+  {
+    "codigo": "efficientdet_lite2_5",
+    "nome": "Ônibus",
+    "rotulo": "bus",
+    "modelo": "efficientdet_lite2",
+    "indice": 5
+  },
+  {
+    "codigo": "efficientdet_lite2_6",
+    "nome": "Trem",
+    "rotulo": "train",
+    "modelo": "efficientdet_lite2",
+    "indice": 6
+  },
+  {
+    "codigo": "efficientdet_lite2_7",
+    "nome": "Caminhão",
+    "rotulo": "truck",
+    "modelo": "efficientdet_lite2",
+    "indice": 7
+  },
+  {
+    "codigo": "efficientdet_lite2_8",
+    "nome": "Barco",
+    "rotulo": "boat",
+    "modelo": "efficientdet_lite2",
+    "indice": 8
+  },
+  {
+    "codigo": "efficientdet_lite2_9",
+    "nome": "Semáforo",
+    "rotulo": "traffic light",
+    "modelo": "efficientdet_lite2",
+    "indice": 9
+  },
+  {
+    "codigo": "efficientdet_lite2_10",
+    "nome": "Hidrante",
+    "rotulo": "fire hydrant",
+    "modelo": "efficientdet_lite2",
+    "indice": 10
+  },
+  {
+    "codigo": "efficientdet_lite2_12",
+    "nome": "Placa de pare",
+    "rotulo": "stop sign",
+    "modelo": "efficientdet_lite2",
+    "indice": 12
+  },
+  {
+    "codigo": "efficientdet_lite2_13",
+    "nome": "Parquímetro",
+    "rotulo": "parking meter",
+    "modelo": "efficientdet_lite2",
+    "indice": 13
+  },
+  {
+    "codigo": "efficientdet_lite2_14",
+    "nome": "Banco",
+    "rotulo": "bench",
+    "modelo": "efficientdet_lite2",
+    "indice": 14
+  },
+  {
+    "codigo": "efficientdet_lite2_15",
+    "nome": "Pássaro",
+    "rotulo": "bird",
+    "modelo": "efficientdet_lite2",
+    "indice": 15
+  },
+  {
+    "codigo": "efficientdet_lite2_16",
+    "nome": "Gato",
+    "rotulo": "cat",
+    "modelo": "efficientdet_lite2",
+    "indice": 16
+  },
+  {
+    "codigo": "efficientdet_lite2_17",
+    "nome": "Cachorro",
+    "rotulo": "dog",
+    "modelo": "efficientdet_lite2",
+    "indice": 17
+  },
+  {
+    "codigo": "efficientdet_lite2_18",
+    "nome": "Cavalo",
+    "rotulo": "horse",
+    "modelo": "efficientdet_lite2",
+    "indice": 18
+  },
+  {
+    "codigo": "efficientdet_lite2_19",
+    "nome": "Ovelha",
+    "rotulo": "sheep",
+    "modelo": "efficientdet_lite2",
+    "indice": 19
+  },
+  {
+    "codigo": "efficientdet_lite2_20",
+    "nome": "Vaca",
+    "rotulo": "cow",
+    "modelo": "efficientdet_lite2",
+    "indice": 20
+  },
+  {
+    "codigo": "efficientdet_lite2_21",
+    "nome": "Elefante",
+    "rotulo": "elephant",
+    "modelo": "efficientdet_lite2",
+    "indice": 21
+  },
+  {
+    "codigo": "efficientdet_lite2_22",
+    "nome": "Urso",
+    "rotulo": "bear",
+    "modelo": "efficientdet_lite2",
+    "indice": 22
+  },
+  {
+    "codigo": "efficientdet_lite2_23",
+    "nome": "Zebra",
+    "rotulo": "zebra",
+    "modelo": "efficientdet_lite2",
+    "indice": 23
+  },
+  {
+    "codigo": "efficientdet_lite2_24",
+    "nome": "Girafa",
+    "rotulo": "giraffe",
+    "modelo": "efficientdet_lite2",
+    "indice": 24
+  },
+  {
+    "codigo": "efficientdet_lite2_26",
+    "nome": "Mochila",
+    "rotulo": "backpack",
+    "modelo": "efficientdet_lite2",
+    "indice": 26
+  },
+  {
+    "codigo": "efficientdet_lite2_27",
+    "nome": "Guarda-chuva",
+    "rotulo": "umbrella",
+    "modelo": "efficientdet_lite2",
+    "indice": 27
+  },
+  {
+    "codigo": "efficientdet_lite2_30",
+    "nome": "Bolsa",
+    "rotulo": "handbag",
+    "modelo": "efficientdet_lite2",
+    "indice": 30
+  },
+  {
+    "codigo": "efficientdet_lite2_31",
+    "nome": "Gravata",
+    "rotulo": "tie",
+    "modelo": "efficientdet_lite2",
+    "indice": 31
+  },
+  {
+    "codigo": "efficientdet_lite2_32",
+    "nome": "Mala",
+    "rotulo": "suitcase",
+    "modelo": "efficientdet_lite2",
+    "indice": 32
+  },
+  {
+    "codigo": "efficientdet_lite2_33",
+    "nome": "Frisbee",
+    "rotulo": "frisbee",
+    "modelo": "efficientdet_lite2",
+    "indice": 33
+  },
+  {
+    "codigo": "efficientdet_lite2_34",
+    "nome": "Esquis",
+    "rotulo": "skis",
+    "modelo": "efficientdet_lite2",
+    "indice": 34
+  },
+  {
+    "codigo": "efficientdet_lite2_35",
+    "nome": "Prancha de snowboard",
+    "rotulo": "snowboard",
+    "modelo": "efficientdet_lite2",
+    "indice": 35
+  },
+  {
+    "codigo": "efficientdet_lite2_36",
+    "nome": "Bola",
+    "rotulo": "sports ball",
+    "modelo": "efficientdet_lite2",
+    "indice": 36
+  },
+  {
+    "codigo": "efficientdet_lite2_37",
+    "nome": "Pipa",
+    "rotulo": "kite",
+    "modelo": "efficientdet_lite2",
+    "indice": 37
+  },
+  {
+    "codigo": "efficientdet_lite2_38",
+    "nome": "Taco de beisebol",
+    "rotulo": "baseball bat",
+    "modelo": "efficientdet_lite2",
+    "indice": 38
+  },
+  {
+    "codigo": "efficientdet_lite2_39",
+    "nome": "Luva de beisebol",
+    "rotulo": "baseball glove",
+    "modelo": "efficientdet_lite2",
+    "indice": 39
+  },
+  {
+    "codigo": "efficientdet_lite2_40",
+    "nome": "Skate",
+    "rotulo": "skateboard",
+    "modelo": "efficientdet_lite2",
+    "indice": 40
+  },
+  {
+    "codigo": "efficientdet_lite2_41",
+    "nome": "Prancha de surfe",
+    "rotulo": "surfboard",
+    "modelo": "efficientdet_lite2",
+    "indice": 41
+  },
+  {
+    "codigo": "efficientdet_lite2_42",
+    "nome": "Raquete de tênis",
+    "rotulo": "tennis racket",
+    "modelo": "efficientdet_lite2",
+    "indice": 42
+  },
+  {
+    "codigo": "efficientdet_lite2_43",
+    "nome": "Garrafa",
+    "rotulo": "bottle",
+    "modelo": "efficientdet_lite2",
+    "indice": 43
+  },
+  {
+    "codigo": "efficientdet_lite2_45",
+    "nome": "Taça",
+    "rotulo": "wine glass",
+    "modelo": "efficientdet_lite2",
+    "indice": 45
+  },
+  {
+    "codigo": "efficientdet_lite2_46",
+    "nome": "Xícara",
+    "rotulo": "cup",
+    "modelo": "efficientdet_lite2",
+    "indice": 46
+  },
+  {
+    "codigo": "efficientdet_lite2_47",
+    "nome": "Garfo",
+    "rotulo": "fork",
+    "modelo": "efficientdet_lite2",
+    "indice": 47
+  },
+  {
+    "codigo": "efficientdet_lite2_48",
+    "nome": "Faca",
+    "rotulo": "knife",
+    "modelo": "efficientdet_lite2",
+    "indice": 48
+  },
+  {
+    "codigo": "efficientdet_lite2_49",
+    "nome": "Colher",
+    "rotulo": "spoon",
+    "modelo": "efficientdet_lite2",
+    "indice": 49
+  },
+  {
+    "codigo": "efficientdet_lite2_50",
+    "nome": "Tigela",
+    "rotulo": "bowl",
+    "modelo": "efficientdet_lite2",
+    "indice": 50
+  },
+  {
+    "codigo": "efficientdet_lite2_51",
+    "nome": "Banana",
+    "rotulo": "banana",
+    "modelo": "efficientdet_lite2",
+    "indice": 51
+  },
+  {
+    "codigo": "efficientdet_lite2_52",
+    "nome": "Maçã",
+    "rotulo": "apple",
+    "modelo": "efficientdet_lite2",
+    "indice": 52
+  },
+  {
+    "codigo": "efficientdet_lite2_53",
+    "nome": "Sanduíche",
+    "rotulo": "sandwich",
+    "modelo": "efficientdet_lite2",
+    "indice": 53
+  },
+  {
+    "codigo": "efficientdet_lite2_54",
+    "nome": "Laranja",
+    "rotulo": "orange",
+    "modelo": "efficientdet_lite2",
+    "indice": 54
+  },
+  {
+    "codigo": "efficientdet_lite2_55",
+    "nome": "Brócolis",
+    "rotulo": "broccoli",
+    "modelo": "efficientdet_lite2",
+    "indice": 55
+  },
+  {
+    "codigo": "efficientdet_lite2_56",
+    "nome": "Cenoura",
+    "rotulo": "carrot",
+    "modelo": "efficientdet_lite2",
+    "indice": 56
+  },
+  {
+    "codigo": "efficientdet_lite2_57",
+    "nome": "Cachorro-quente",
+    "rotulo": "hot dog",
+    "modelo": "efficientdet_lite2",
+    "indice": 57
+  },
+  {
+    "codigo": "efficientdet_lite2_58",
+    "nome": "Pizza",
+    "rotulo": "pizza",
+    "modelo": "efficientdet_lite2",
+    "indice": 58
+  },
+  {
+    "codigo": "efficientdet_lite2_59",
+    "nome": "Rosquinha",
+    "rotulo": "donut",
+    "modelo": "efficientdet_lite2",
+    "indice": 59
+  },
+  {
+    "codigo": "efficientdet_lite2_60",
+    "nome": "Bolo",
+    "rotulo": "cake",
+    "modelo": "efficientdet_lite2",
+    "indice": 60
+  },
+  {
+    "codigo": "efficientdet_lite2_61",
+    "nome": "Cadeira",
+    "rotulo": "chair",
+    "modelo": "efficientdet_lite2",
+    "indice": 61
+  },
+  {
+    "codigo": "efficientdet_lite2_62",
+    "nome": "Sofá",
+    "rotulo": "couch",
+    "modelo": "efficientdet_lite2",
+    "indice": 62
+  },
+  {
+    "codigo": "efficientdet_lite2_63",
+    "nome": "Planta em vaso",
+    "rotulo": "potted plant",
+    "modelo": "efficientdet_lite2",
+    "indice": 63
+  },
+  {
+    "codigo": "efficientdet_lite2_64",
+    "nome": "Cama",
+    "rotulo": "bed",
+    "modelo": "efficientdet_lite2",
+    "indice": 64
+  },
+  {
+    "codigo": "efficientdet_lite2_66",
+    "nome": "Mesa de jantar",
+    "rotulo": "dining table",
+    "modelo": "efficientdet_lite2",
+    "indice": 66
+  },
+  {
+    "codigo": "efficientdet_lite2_69",
+    "nome": "Vaso sanitário",
+    "rotulo": "toilet",
+    "modelo": "efficientdet_lite2",
+    "indice": 69
+  },
+  {
+    "codigo": "efficientdet_lite2_71",
+    "nome": "Televisão",
+    "rotulo": "tv",
+    "modelo": "efficientdet_lite2",
+    "indice": 71
+  },
+  {
+    "codigo": "efficientdet_lite2_72",
+    "nome": "Notebook",
+    "rotulo": "laptop",
+    "modelo": "efficientdet_lite2",
+    "indice": 72
+  },
+  {
+    "codigo": "efficientdet_lite2_73",
+    "nome": "Mouse",
+    "rotulo": "mouse",
+    "modelo": "efficientdet_lite2",
+    "indice": 73
+  },
+  {
+    "codigo": "efficientdet_lite2_74",
+    "nome": "Controle remoto",
+    "rotulo": "remote",
+    "modelo": "efficientdet_lite2",
+    "indice": 74
+  },
+  {
+    "codigo": "efficientdet_lite2_75",
+    "nome": "Teclado",
+    "rotulo": "keyboard",
+    "modelo": "efficientdet_lite2",
+    "indice": 75
+  },
+  {
+    "codigo": "efficientdet_lite2_76",
+    "nome": "Celular",
+    "rotulo": "cell phone",
+    "modelo": "efficientdet_lite2",
+    "indice": 76
+  },
+  {
+    "codigo": "efficientdet_lite2_77",
+    "nome": "Micro-ondas",
+    "rotulo": "microwave",
+    "modelo": "efficientdet_lite2",
+    "indice": 77
+  },
+  {
+    "codigo": "efficientdet_lite2_78",
+    "nome": "Forno",
+    "rotulo": "oven",
+    "modelo": "efficientdet_lite2",
+    "indice": 78
+  },
+  {
+    "codigo": "efficientdet_lite2_79",
+    "nome": "Torradeira",
+    "rotulo": "toaster",
+    "modelo": "efficientdet_lite2",
+    "indice": 79
+  },
+  {
+    "codigo": "efficientdet_lite2_80",
+    "nome": "Pia",
+    "rotulo": "sink",
+    "modelo": "efficientdet_lite2",
+    "indice": 80
+  },
+  {
+    "codigo": "efficientdet_lite2_81",
+    "nome": "Geladeira",
+    "rotulo": "refrigerator",
+    "modelo": "efficientdet_lite2",
+    "indice": 81
+  },
+  {
+    "codigo": "efficientdet_lite2_83",
+    "nome": "Livro",
+    "rotulo": "book",
+    "modelo": "efficientdet_lite2",
+    "indice": 83
+  },
+  {
+    "codigo": "efficientdet_lite2_84",
+    "nome": "Relógio",
+    "rotulo": "clock",
+    "modelo": "efficientdet_lite2",
+    "indice": 84
+  },
+  {
+    "codigo": "efficientdet_lite2_85",
+    "nome": "Vaso",
+    "rotulo": "vase",
+    "modelo": "efficientdet_lite2",
+    "indice": 85
+  },
+  {
+    "codigo": "efficientdet_lite2_86",
+    "nome": "Tesoura",
+    "rotulo": "scissors",
+    "modelo": "efficientdet_lite2",
+    "indice": 86
+  },
+  {
+    "codigo": "efficientdet_lite2_87",
+    "nome": "Ursinho de pelúcia",
+    "rotulo": "teddy bear",
+    "modelo": "efficientdet_lite2",
+    "indice": 87
+  },
+  {
+    "codigo": "efficientdet_lite2_88",
+    "nome": "Secador de cabelo",
+    "rotulo": "hair drier",
+    "modelo": "efficientdet_lite2",
+    "indice": 88
+  },
+  {
+    "codigo": "efficientdet_lite2_89",
+    "nome": "Escova de dentes",
+    "rotulo": "toothbrush",
+    "modelo": "efficientdet_lite2",
+    "indice": 89
+  }
+]

@@ -1,5 +1,5 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -8,11 +8,12 @@ import {
   Switch,
   Text,
   TextInput,
-  View,
+  TouchableOpacity, View,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import {captureRef, releaseCapture} from 'react-native-view-shot';
 import { useDevAnalysisOptions } from '../../core/ai/devLabConfig';
-import { CLASS_NAMES } from '../../core/ai/modelConfig';
+import {ANALYSIS_OBJECTS, AnalysisObject, companyAnalysisObjects} from '../../core/ai/analysisCatalog';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
 import {
@@ -33,6 +34,31 @@ export function ResultScreen({ route, navigation }: Props) {
   const [devOptions] = useDevAnalysisOptions();
   const [editorOpen, setEditorOpen] = useState(false);
   const [showMarkers, setShowMarkers] = useState(true);
+  const photoRef = useRef<React.ComponentRef<typeof View>>(null);
+  const [loadedPhoto, setLoadedPhoto] = useState<string | null>(null);
+  const capturing = useRef(false);
+  const [catalogo, setCatalogo] = useState<AnalysisObject[] | null>(null);
+  const [falhaCatalogo, setFalhaCatalogo] = useState('');
+  const [busca, setBusca] = useState('');
+  const [objeto, setObjeto] = useState<AnalysisObject | null>(null);
+  const [escopo, setEscopo] = useState('livre');
+
+  useEffect(() => {
+    let ativo = true;
+    (async () => {
+      const cfg = await container.configDs.carregarConfig();
+      const classes = cfg.escopo
+        ? companyAnalysisObjects(await container.syncApi.listarAtivosDetectaveis(cfg.escopo))
+        : ANALYSIS_OBJECTS;
+      if (ativo) {
+        setEscopo(cfg.escopo ?? 'livre');
+        setCatalogo(classes);
+      }
+    })().catch(error => {
+      if (ativo) setFalhaCatalogo(String(error.message ?? error));
+    });
+    return () => { ativo = false; };
+  }, []);
 
   const {
     state,
@@ -49,9 +75,10 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch);
+  } = useContagemFlow(imageUri, cameraPitch, objeto, escopo);
 
   const onSalvar = async () => {
+    if (capturing.current) return;
     if (!estaDentroHorarioPermitido(regra)) {
       Alert.alert(
         'Fora do Horário Permitido',
@@ -76,8 +103,16 @@ export function ResultScreen({ route, navigation }: Props) {
       return;
     }
 
+    const photo = photoRef.current;
+    if (!photo || loadedPhoto !== imageUri) {
+      Alert.alert('Aguarde a foto carregar para salvar a contagem.');
+      return;
+    }
+    capturing.current = true;
+    let captured: string | undefined;
     try {
-      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa);
+      captured = await captureRef(photo, {format: 'jpg', quality: 0.9, result: 'tmpfile'});
+      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa, captured);
       const syncRes = container.repo.ultimoResultadoSync;
       if (syncRes && !syncRes.sucesso) {
         const detalhe =
@@ -94,14 +129,41 @@ export function ResultScreen({ route, navigation }: Props) {
       navigation.replace('Historico');
     } catch (e) {
       Alert.alert('Não foi possível salvar', String(e));
+    } finally {
+      capturing.current = false;
+      if (captured) releaseCapture(captured);
     }
   };
+
+  if (!objeto) {
+    const visiveis = catalogo?.filter(item => item.nome.toLocaleLowerCase().includes(busca.trim().toLocaleLowerCase()));
+    return (
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+        <Text style={styles.tituloAlerta}>Qual objeto você quer contar?</Text>
+        {falhaCatalogo ? <Text style={styles.error}>{falhaCatalogo}</Text> :
+          !catalogo ? <ActivityIndicator accessibilityLabel="Carregando ativos" /> :
+          <>
+            <TextInput accessibilityLabel="Buscar objeto" placeholder="Buscar objeto" value={busca}
+              onChangeText={setBusca} style={styles.muted} />
+            {!visiveis?.length && <Text style={styles.muted}>
+              {catalogo.length ? 'Nenhum objeto corresponde à busca.' : 'A empresa ainda não tem ativos vinculados à IA.'}
+            </Text>}
+            {visiveis?.map((item, index) => (
+              <TouchableOpacity key={`${item.codigo}-${index}`} accessibilityRole="button"
+                onPress={() => setObjeto(item)} style={styles.cardAlerta}>
+                <Text style={styles.tituloAlerta}>{item.nome}</Text>
+              </TouchableOpacity>
+            ))}
+          </>}
+      </ScrollView>
+    );
+  }
 
   if (state.status === 'processing') {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color={theme.colors.primary} />
-        <Text style={styles.muted}>Analisando imagem...</Text>
+        <Text style={styles.muted}>Preparando a análise de {objeto.nome}…</Text>
       </View>
     );
   }
@@ -110,6 +172,7 @@ export function ResultScreen({ route, navigation }: Props) {
     return (
       <View style={styles.center}>
         <Text style={styles.error}>{state.message}</Text>
+        <PrimaryButton label="Escolher outro objeto" onPress={() => setObjeto(null)} />
         <PrimaryButton label="Voltar" onPress={() => navigation.goBack()} />
       </View>
     );
@@ -117,9 +180,11 @@ export function ResultScreen({ route, navigation }: Props) {
 
   const { resultado } = state;
   const houveAlteracao = divergenciaPercentual > 0;
-  const classesEditor = CLASS_NAMES.map((label, classId) => ({label, classId})).filter(
-    c => c.label !== 'table_joint',
-  );
+  const classesEditor = (catalogo ?? []).map(item => ({
+    label: item.modelo === 'yolo' ? item.rotulo : item.codigo,
+    classId: item.indice ?? 0,
+    name: item.nome,
+  }));
   const methodActive = resultado.method ?? devOptions.method;
   const density =
     methodActive === 'sahi'
@@ -128,11 +193,11 @@ export function ResultScreen({ route, navigation }: Props) {
 
   return (
     <GestureHandlerRootView style={styles.containerFlex}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} removeClippedSubviews={false}>
         {tarefa && <Text style={styles.muted}>{tarefa.etapa} · {tarefa.titulo}</Text>}
 
         <Text style={styles.muted}>
-          {MODEL_LABELS[resultado.modelKey ?? devOptions.modelKey]} · Densidade {DENSITY_LABELS[density].toLowerCase()}
+          {objeto.nome}{objeto.modelo === 'yolo' ? ` · ${MODEL_LABELS[resultado.modelKey ?? devOptions.modelKey]} · Densidade ${DENSITY_LABELS[density].toLowerCase()}` : ''}
         </Text>
         <View style={styles.imageWrapper}>
           <DetectionPreview
@@ -142,6 +207,8 @@ export function ResultScreen({ route, navigation }: Props) {
             frame={resultado.frame}
             layoutMode={devOptions.markerLayoutMode}
             showMarkers={showMarkers}
+            photoRef={photoRef}
+            onPhotoLoad={() => setLoadedPhoto(imageUri)}
             onOpen={() => setEditorOpen(true)}
           />
         </View>
@@ -248,7 +315,7 @@ export function ResultScreen({ route, navigation }: Props) {
 const styles = StyleSheet.create({
   markerControl: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   containerFlex: { flex: 1 },
-  content: { padding: theme.spacing.md, gap: theme.spacing.md, paddingBottom: 40 },
+  content: { padding: theme.spacing.md, gap: theme.spacing.md, paddingBottom: 56 },
   center: {
     flex: 1,
     justifyContent: 'center',

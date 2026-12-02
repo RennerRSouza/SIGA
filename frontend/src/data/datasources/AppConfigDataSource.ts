@@ -7,6 +7,7 @@ export interface AppServerConfig {
   password: string;
   deviceUuid: string;
   deviceModel: string;
+  escopo?: string;
 }
 
 export interface RegraOperacionalLocal {
@@ -30,6 +31,8 @@ export const DEFAULT_REGRA_OPERACIONAL: RegraOperacionalLocal = {
   horarioFim: null,
   versao: 1,
 };
+
+export const REGRA_LIVRE = {...DEFAULT_REGRA_OPERACIONAL, exigeJustificativa: false};
 
 function parseHoraParaMinutos(hhmm: string | null | undefined): number | null {
   if (!hhmm || typeof hhmm !== 'string') {
@@ -114,8 +117,14 @@ function gerarDeviceUuid(): string {
 
 export class AppConfigDataSource {
   private cachedDeviceUuid: string | null = null;
-  private cachedRegra: RegraOperacionalLocal | null = null;
   private passwordInMemory = '';
+  private configQueue: Promise<unknown> = Promise.resolve();
+
+  private serializarConfig<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.configQueue.then(work);
+    this.configQueue = result.catch(() => undefined);
+    return result;
+  }
 
   private get credentials(): {getPassword(): Promise<string | null>; setPassword(value: string): Promise<void>} | undefined {
     return Platform.OS === 'android' ? NativeModules.SigaCredentials : undefined;
@@ -148,7 +157,11 @@ export class AppConfigDataSource {
     );
   }
 
-  async carregarConfig(): Promise<AppServerConfig> {
+  carregarConfig(): Promise<AppServerConfig> {
+    return this.serializarConfig(() => this.lerConfig());
+  }
+
+  private async lerConfig(): Promise<AppServerConfig> {
     const mapa: Record<string, string> = {};
     try {
       const res: any = await db.execute('SELECT chave, valor FROM app_config');
@@ -183,10 +196,18 @@ export class AppConfigDataSource {
       password: await this.loadPassword(mapa.password),
       deviceUuid,
       deviceModel: mapa.device_model || DEFAULT_SERVER_CONFIG.deviceModel,
+      escopo: mapa.sessao_empresa || undefined,
     };
   }
 
-  async salvarConfig(partial: Partial<Omit<AppServerConfig, 'deviceUuid'>>): Promise<AppServerConfig> {
+  salvarConfig(partial: Partial<Omit<AppServerConfig, 'deviceUuid'>>): Promise<AppServerConfig> {
+    return this.serializarConfig(() => this.gravarConfig(partial));
+  }
+
+  private async gravarConfig(partial: Partial<Omit<AppServerConfig, 'deviceUuid'>>): Promise<AppServerConfig> {
+    if (partial.serverUrl !== undefined || partial.username !== undefined || partial.password !== undefined) {
+      await this.upsert('sessao_empresa', '');
+    }
     if (partial.serverUrl !== undefined) {
       await this.upsert('server_url', normalizarUrl(partial.serverUrl));
     }
@@ -204,14 +225,40 @@ export class AppConfigDataSource {
     if (partial.deviceModel !== undefined) {
       await this.upsert('device_model', partial.deviceModel.trim() || DEFAULT_SERVER_CONFIG.deviceModel);
     }
-    return this.carregarConfig();
+    return this.lerConfig();
   }
 
-  async carregarRegraOperacional(): Promise<RegraOperacionalLocal> {
+  ativarEmpresa(cfg: AppServerConfig, empresa: string, usuario: string): Promise<void> {
+    return this.serializarConfig(async () => {
+      const atual = await this.lerConfig();
+      if (cfg.serverUrl !== atual.serverUrl || cfg.username !== atual.username || cfg.password !== atual.password) {
+        throw new Error('A configuração mudou durante o login.');
+      }
+      await this.upsert('sessao_empresa', JSON.stringify([cfg.serverUrl, empresa, usuario]));
+    });
+  }
+
+  async sairDaEmpresa(): Promise<void> {
+    await this.salvarConfig({username: '', password: ''});
+  }
+
+  async gravarCache(chave: string, valor: unknown): Promise<void> {
+    await this.upsert(chave, JSON.stringify(valor));
+  }
+
+  async lerCache<T>(chave: string): Promise<T | undefined> {
+    const res = await db.execute('SELECT valor FROM app_config WHERE chave = ?', [chave]);
+    const valor = res.rows[0]?.valor;
+    return typeof valor === 'string' ? JSON.parse(valor) : undefined;
+  }
+
+  async carregarRegraOperacional(escopo?: string): Promise<RegraOperacionalLocal> {
+    escopo ??= (await this.carregarConfig()).escopo;
+    if (!escopo) return {...REGRA_LIVRE};
     try {
       const res: any = await db.execute(
         'SELECT valor FROM app_config WHERE chave = ?',
-        ['regra_operacional_json'],
+        [`regra_operacional_json:${escopo}`],
       );
       const rows: Array<{valor?: string}> = Array.isArray(res.rows)
         ? res.rows
@@ -222,23 +269,23 @@ export class AppConfigDataSource {
           ...DEFAULT_REGRA_OPERACIONAL,
           ...parsed,
         };
-        this.cachedRegra = regra;
         return regra;
       }
     } catch {
-      // Fallback para memória ou padrão quando banco não está disponível em mocks
+      // Mantém o padrão quando não há regra para esta sessão.
     }
-    return this.cachedRegra ?? {...DEFAULT_REGRA_OPERACIONAL};
+    return {...DEFAULT_REGRA_OPERACIONAL};
   }
 
-  async salvarRegraOperacional(regra: RegraOperacionalLocal): Promise<RegraOperacionalLocal> {
+  async salvarRegraOperacional(regra: RegraOperacionalLocal, escopo?: string): Promise<RegraOperacionalLocal> {
     const normalizada: RegraOperacionalLocal = {
       ...DEFAULT_REGRA_OPERACIONAL,
       ...regra,
     };
-    this.cachedRegra = normalizada;
+    escopo ??= (await this.carregarConfig()).escopo;
+    if (!escopo) return normalizada;
     try {
-      await this.upsert('regra_operacional_json', JSON.stringify(normalizada));
+      await this.upsert(`regra_operacional_json:${escopo}`, JSON.stringify(normalizada));
     } catch {
       // Ignora erro de persistência em ambiente de mock
     }

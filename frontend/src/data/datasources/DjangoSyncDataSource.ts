@@ -1,7 +1,6 @@
 /* eslint-disable no-bitwise */
 import ImageResizer from '@bam.tech/react-native-image-resizer';
 import RNFS from 'react-native-fs';
-import {fotoMarcadaBase64} from '../../core/media/fotoMarcada';
 import {Contagem} from '../../domain/entities/Contagem';
 import {
   AppConfigDataSource,
@@ -244,7 +243,10 @@ async function lerJsonSeguro(response: Response): Promise<any> {
   }
 }
 
-async function fetchComTimeout(url: string, options: RequestInit, timeoutMs = 10000): Promise<Response> {
+const DEFAULT_TIMEOUT_MS = 20_000;
+const UPLOAD_TIMEOUT_MS = 45_000;
+
+async function fetchComTimeout(url: string, options: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -254,16 +256,33 @@ async function fetchComTimeout(url: string, options: RequestInit, timeoutMs = 10
   }
 }
 
+function formatarErroConexao(serverUrl: string, error: unknown, acao: 'login' | 'sync'): string {
+  const isAbort = (error as {name?: string} | null)?.name === 'AbortError' || String(error).includes('AbortError');
+  if (isAbort) {
+    return acao === 'sync'
+      ? `Tempo limite excedido ao enviar para ${serverUrl}. Tente novamente pelo Histórico.`
+      : `Tempo limite excedido ao conectar com ${serverUrl}. Tente novamente em alguns segundos.`;
+  }
+  return acao === 'sync'
+    ? `Falha de conexão com ${serverUrl}: ${String(error)}`
+    : `Não foi possível alcançar ${serverUrl}: ${String(error)}`;
+}
+
 export class DjangoSyncDataSource {
-  private catalogo?: {servidor: string; usuario: string; expira: number; classes: ClasseCatalogo[]};
+  private catalogo?: {servidor: string; usuario: string; escopo?: string; expira: number; classes: ClasseCatalogo[]};
   constructor(
     private readonly configDs?: AppConfigDataSource,
     private readonly deviceUuidFallback: string = 'ANDROID-LOCAL-01',
+    private readonly exigirSessao = false,
   ) {}
 
-  private async obterConfig(): Promise<AppServerConfig> {
+  private async obterConfig(login = false, escopo?: string): Promise<AppServerConfig> {
     if (this.configDs) {
-      return this.configDs.carregarConfig();
+      const cfg = await this.configDs.carregarConfig();
+      if (!login && this.exigirSessao && (!cfg.escopo || (escopo && escopo !== cfg.escopo))) {
+        throw new Error('Entre na conta da empresa para continuar.');
+      }
+      return cfg;
     }
     return {
       ...DEFAULT_SERVER_CONFIG,
@@ -284,10 +303,22 @@ export class DjangoSyncDataSource {
     return data;
   }
 
+  async revogarInventario(id: string, escopo?: string): Promise<void> {
+    const cfg = await this.obterConfig(false, escopo);
+    const response = await fetchComTimeout(
+      `${cfg.serverUrl}/api/inventarios/${encodeURIComponent(id)}/revogar/`,
+      {method: 'POST', headers: mobileHeaders(cfg)},
+    );
+    const data = await lerJsonSeguro(response);
+    if (!response.ok || data.status !== 'REVOGADO') {
+      throw new Error(data.error || data.detail || `Falha ao revogar envio (HTTP ${response.status}).`);
+    }
+  }
+
   private async carregarCatalogo(cfg: AppServerConfig): Promise<ClasseCatalogo[] | undefined> {
     if (!this.configDs) return undefined;
     const cache = this.catalogo;
-    if (cache?.servidor === cfg.serverUrl && cache.usuario === cfg.username && cache.expira > Date.now()) {
+    if (cache?.servidor === cfg.serverUrl && cache.usuario === cfg.username && cache.escopo === cfg.escopo && cache.expira > Date.now()) {
       return cache.classes;
     }
     try {
@@ -296,13 +327,26 @@ export class DjangoSyncDataSource {
       });
       const classes = await lerJsonSeguro(response);
       if (response.ok && Array.isArray(classes)) {
-        this.catalogo = {servidor: cfg.serverUrl, usuario: cfg.username, expira: Date.now() + 60_000, classes};
+        this.catalogo = {servidor: cfg.serverUrl, usuario: cfg.username, escopo: cfg.escopo, expira: Date.now() + 60_000, classes};
         return classes;
       }
     } catch {
       // O envio usa os códigos originais quando o catálogo está indisponível.
     }
     return undefined;
+  }
+
+  async listarAtivosDetectaveis(escopo: string): Promise<ClasseCatalogo[]> {
+    const cfg = await this.obterConfig(false, escopo);
+    const chave = `catalogo:${escopo}`;
+    const classes = await this.carregarCatalogo(cfg);
+    if (classes) {
+      await this.configDs?.gravarCache(chave, classes);
+      return classes;
+    }
+    const cache = await this.configDs?.lerCache<ClasseCatalogo[]>(chave);
+    if (!cache) throw new Error('Conecte-se à empresa para carregar o catálogo de ativos.');
+    return cache;
   }
 
   async aceitarTarefa(id: string): Promise<{aceitaEm: string} | 'conflito'> {
@@ -320,7 +364,7 @@ export class DjangoSyncDataSource {
   }
 
   async testarLogin(): Promise<SyncResult> {
-    const cfg = await this.obterConfig();
+    const cfg = await this.obterConfig(true);
     const url = `${cfg.serverUrl}/api/login/`;
     try {
       const response = await fetchComTimeout(url, {
@@ -339,8 +383,15 @@ export class DjangoSyncDataSource {
 
       if (response.status === 200) {
         const regra = parseRegraOperacional(data.regra_operacional);
+        if (this.exigirSessao) {
+          if (!data.empresa_id || !data.usuario_id || data.empresa_id === 'None') {
+            return {sucesso: false, mensagem: 'O servidor não identificou a conta da empresa.'};
+          }
+          await this.configDs?.ativarEmpresa(cfg, data.empresa_id, data.usuario_id);
+        }
         if (regra) {
-          await this.configDs?.salvarRegraOperacional?.(regra);
+          const escopo = this.exigirSessao ? JSON.stringify([cfg.serverUrl, data.empresa_id, data.usuario_id]) : undefined;
+          await this.configDs?.salvarRegraOperacional?.(regra, escopo);
         }
         return {
           sucesso: true,
@@ -361,13 +412,13 @@ export class DjangoSyncDataSource {
     } catch (error) {
       return {
         sucesso: false,
-        mensagem: `Não foi possível alcançar ${cfg.serverUrl}: ${String(error)}`,
+        mensagem: formatarErroConexao(cfg.serverUrl, error, 'login'),
       };
     }
   }
 
-  async sincronizarRegraOperacional(): Promise<RegraOperacionalLocal | null> {
-    const cfg = await this.obterConfig();
+  async sincronizarRegraOperacional(escopo?: string): Promise<RegraOperacionalLocal | null> {
+    const cfg = await this.obterConfig(false, escopo);
     const url = `${cfg.serverUrl}/api/regras/`;
     try {
       const response = await fetchComTimeout(url, {
@@ -378,18 +429,18 @@ export class DjangoSyncDataSource {
         const data = await lerJsonSeguro(response);
         const regra = parseRegraOperacional(data);
         if (regra) {
-          await this.configDs?.salvarRegraOperacional?.(regra);
+          await this.configDs?.salvarRegraOperacional?.(regra, cfg.escopo);
           return regra;
         }
       }
     } catch {
       // Offline ou servidor inacessível: mantém regra salva localmente
     }
-    return (await this.configDs?.carregarRegraOperacional?.()) ?? null;
+    return (await this.configDs?.carregarRegraOperacional?.(cfg.escopo)) ?? null;
   }
 
-  async sincronizarContagem(c: Contagem): Promise<SyncResult> {
-    const cfg = await this.obterConfig();
+  async sincronizarContagem(c: Contagem, escopo?: string): Promise<SyncResult> {
+    const cfg = await this.obterConfig(false, escopo);
     const url = `${cfg.serverUrl}/api/sincronizar/`;
 
     const itens = montarItensPayload(c);
@@ -405,9 +456,12 @@ export class DjangoSyncDataSource {
     }
     let fotoB64: string | undefined;
     try {
-      fotoB64 = c.evidencia?.marcacoes
-        ? await fotoMarcadaBase64(c.imageUri, c.evidencia.marcacoes)
+      fotoB64 = c.evidencia?.fotoResultadoUri
+        ? await RNFS.readFile(c.evidencia.fotoResultadoUri.replace(/^file:\/\//, ''), 'base64')
         : await lerFotoBase64(c.imageUri);
+      if (c.evidencia?.fotoResultadoUri && !fotoB64) {
+        throw new Error('A captura do resultado está vazia.');
+      }
     } catch {
       return {sucesso: false, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
     }
@@ -448,12 +502,12 @@ export class DjangoSyncDataSource {
           ...mobileHeaders(cfg),
         },
         body: JSON.stringify(payload),
-      });
+      }, UPLOAD_TIMEOUT_MS);
 
       const responseJson = await lerJsonSeguro(response);
       const regraAtualizada = parseRegraOperacional(responseJson?.regra_operacional);
       if (regraAtualizada) {
-        await this.configDs?.salvarRegraOperacional?.(regraAtualizada);
+        await this.configDs?.salvarRegraOperacional?.(regraAtualizada, cfg.escopo);
       }
 
       if (response.status === 201) {
@@ -484,7 +538,7 @@ export class DjangoSyncDataSource {
     } catch (error) {
       return {
         sucesso: false,
-        mensagem: `Falha de conexão com ${cfg.serverUrl}: ${String(error)}`,
+        mensagem: formatarErroConexao(cfg.serverUrl, error, 'sync'),
       };
     }
   }

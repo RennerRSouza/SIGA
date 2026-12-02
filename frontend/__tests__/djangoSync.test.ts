@@ -234,6 +234,7 @@ describe('DjangoSyncDataSource', () => {
         horarioFim: '18:00',
         versao: 3,
       }),
+      undefined,
     );
   });
 
@@ -304,7 +305,32 @@ describe('DjangoSyncDataSource', () => {
     });
     expect((cfgMock as any).salvarRegraOperacional).toHaveBeenCalledWith(
       expect.objectContaining({toleranciaErroIaPct: 8, versao: 2}),
+      undefined,
     );
+  });
+
+  it('retorna mensagem amigavel em portugues quando envio atinge AbortError', async () => {
+    const cfgMock = criarConfigMock();
+    const abortErr = Object.assign(new Error('Aborted'), {name: 'AbortError'});
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify([{codigo_yolo: 'gradil', nome_classe: 'Gradil'}]),
+    }).mockRejectedValueOnce(abortErr);
+
+    const ds = new DjangoSyncDataSource(cfgMock);
+    const res = await ds.sincronizarContagem({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      imageUri: '',
+      totalDetectado: 2,
+      totalConfirmado: 2,
+      porClasse: {Gradil: 2},
+      modeloVersao: 'v14',
+      criadoEm: 1700000000000,
+      sincronizado: false,
+    });
+    expect(res.sucesso).toBe(false);
+    expect(res.mensagem).toContain('Tempo limite excedido ao enviar para http://192.168.1.78:8000');
   });
 });
 

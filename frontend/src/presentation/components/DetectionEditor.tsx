@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useReducer, useState} from 'react';
-import {ActivityIndicator, Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {ActivityIndicator, Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Gesture, GestureDetector, GestureHandlerRootView} from 'react-native-gesture-handler';
 import Animated, {runOnJS, useAnimatedStyle, useSharedValue} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -41,16 +41,28 @@ export function DetectionPreview({
   frame,
   layoutMode = 'zigzag',
   showMarkers = true,
+  photoRef,
+  onPhotoLoad,
   onOpen,
-}: PhotoProps & {onOpen: () => void; showMarkers?: boolean}) {
+}: PhotoProps & {
+  onOpen: () => void;
+  showMarkers?: boolean;
+  photoRef?: React.Ref<React.ComponentRef<typeof View>>;
+  onPhotoLoad?: () => void;
+}) {
   const {size} = usePhotoSize(uri);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
+  const previewAspectRatio = size && size.width > 0 && size.height > 0
+    ? Math.min(Math.max(size.width / size.height, 0.75), 1.8)
+    : 1;
   const rect = size ? containImage(viewport, size) : null;
-  return <Pressable accessibilityRole="button" accessibilityLabel="Abrir editor de detecções" onPress={onOpen} style={styles.preview} onLayout={e => setViewport(e.nativeEvent.layout)}>
-    <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" />
-    {showMarkers && rect && <View pointerEvents="none" style={[styles.imageLayer, {left: rect.x, top: rect.y, width: rect.width, height: rect.height}]}>
-      <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode}/>
-    </View>}
+  return <Pressable accessibilityRole="button" accessibilityLabel="Abrir editor de detecções" onPress={onOpen} style={[styles.preview, {aspectRatio: previewAspectRatio}]} onLayout={e => setViewport(e.nativeEvent.layout)}>
+    {rect && rect.width > 0 && rect.height > 0 ? (
+      <View ref={photoRef} collapsable={false} pointerEvents="none" style={[styles.imageLayer, rect]}>
+        <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" onLoad={onPhotoLoad} />
+        {showMarkers && <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode} />}
+      </View>
+    ) : <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" />}
   </Pressable>;
 }
 
@@ -74,6 +86,7 @@ export function DetectionEditor({
   const [history, dispatch] = useReducer(editorReducer, detections, createEditorHistory);
   const [tool, setTool] = useState<EditorTool>('navigate');
   const [selected, setSelected] = useState<EditorClass | null>(null);
+  const [query, setQuery] = useState('');
   const [hideDetected, setHideDetected] = useState(false);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
   const {size, error} = usePhotoSize(uri);
@@ -97,7 +110,9 @@ export function DetectionEditor({
   const controlHeight = useSharedValue(0);
   useEffect(() => {transform.value = INITIAL_TRANSFORM;}, [rect, transform]);
   const counts = countByClass(history.present);
-  const scoreboard = groupObjectCounts(counts, [...classes.map(c => c.label), ...detections.map(d => d.label)]);
+  const scoreboard = groupObjectCounts(counts, [...Object.keys(counts), ...detections.map(d => d.label)]);
+  const className = (item: EditorClass) => item.name ?? additionDisplayName(item.label);
+  const visibleClasses = classes.filter(item => className(item).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const dirty = history.present.length !== detections.length || history.present.some((d, i) => d !== detections[i]);
   const close = () => {
     if (!dirty) {onCancel(); return;}
@@ -157,10 +172,14 @@ export function DetectionEditor({
           </View>
         </GestureDetector>
         <Animated.View style={[styles.bottomControls, controlsStyle]} pointerEvents="box-none" onLayout={e => {controlHeight.value = e.nativeEvent.layout.height;}}>
-          {tool === 'add' && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
-            {classes.map(cls => <Pressable key={cls.label} accessibilityRole="button" accessibilityState={{selected: selected?.label === cls.label}} accessibilityLabel={`Adicionar ${additionDisplayName(cls.label)}`} onPress={() => setSelected(cls)} style={[styles.classChip, selected?.label === cls.label && styles.toolActive]}>
-              <View style={[styles.dot, {backgroundColor: markerColor(cls.label)}]}/><Text style={styles.white}>{additionDisplayName(cls.label)}</Text>
+          {tool === 'add' && classes.length > 6 && <TextInput accessibilityLabel="Buscar classe para adicionar"
+            placeholder="Buscar classe" placeholderTextColor="#cbd5e1" style={[styles.classBar, styles.white]}
+            value={query} onChangeText={setQuery} />}
+          {tool === 'add' && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
+            {visibleClasses.map(cls => <Pressable key={cls.label} accessibilityRole="button" accessibilityState={{selected: selected?.label === cls.label}} accessibilityLabel={`Adicionar ${className(cls)}`} onPress={() => setSelected(cls)} style={[styles.classChip, selected?.label === cls.label && styles.toolActive]}>
+              <View style={[styles.dot, {backgroundColor: markerColor(cls.label)}]}/><Text style={styles.white}>{className(cls)}</Text>
             </Pressable>)}
+            {!visibleClasses.length && <Text style={styles.white}>Nenhuma classe encontrada.</Text>}
           </ScrollView>}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
             {scoreboard.map(([label, count]) => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label)}]}/><Text style={styles.white}>{objectDisplayName(label)}: {count}</Text></View>)}
@@ -188,7 +207,7 @@ export function DetectionEditor({
 
 const styles = StyleSheet.create({
   full: {flex: 1, backgroundColor: '#000'},
-  preview: {width: '100%', aspectRatio: 1, backgroundColor: '#000', overflow: 'hidden', borderRadius: 8},
+  preview: {width: '100%', backgroundColor: '#000', overflow: 'hidden', borderRadius: 8},
   viewport: {flex: 1, backgroundColor: '#000', overflow: 'hidden'},
   imageLayer: {position: 'absolute'},
   detectionMask: {position: 'absolute', backgroundColor: '#0f172a'},

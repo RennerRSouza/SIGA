@@ -24,6 +24,7 @@ import {
 } from '../../data/datasources/AppConfigDataSource';
 import {ServidorConfigModal} from '../components/ServidorConfigModal';
 import {useHistorico} from '../hooks/useHistorico';
+import {formatarDataHoraPtBr} from '../utils/dateFormat';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 import {RootStackParamList} from '../navigation/types';
 
@@ -31,7 +32,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({navigation}: Props) {
   const {hasPermission, requestPermission} = useCameraPermission();
-  const {items: itemsHistorico} = useHistorico();
+  const {items: itemsHistorico, recarregar} = useHistorico();
   const contagensRecentes = itemsHistorico.slice(0, 3);
   const [configVisible, setConfigVisible] = useState(false);
   const [conectado, setConectado] = useState<boolean | null>(null);
@@ -40,8 +41,11 @@ export function HomeScreen({navigation}: Props) {
 
   const atualizarRegra = useCallback(async () => {
     try {
+      const empresa = Boolean((await container.configDs.carregarConfig()).escopo);
+      setConectado(empresa);
       const local = await container.configDs.carregarRegraOperacional();
       setRegra(local);
+      if (!empresa) return;
     } catch {
       // ignora em ambiente sem DB
     }
@@ -99,10 +103,10 @@ export function HomeScreen({navigation}: Props) {
 
   const labelServidor =
     conectado === true
-      ? 'Online'
+      ? 'Empresa'
       : statusDispositivo === 'PENDENTE'
         ? 'Pendente'
-        : 'Servidor';
+        : 'Entrar na empresa';
 
   const badgeServidorStyle =
     conectado === true
@@ -133,10 +137,18 @@ export function HomeScreen({navigation}: Props) {
           </TouchableOpacity>
         </View>
 
-        <TouchableOpacity style={styles.actionCard} onPress={() => navigation.navigate('Tarefas')}>
+        {conectado !== true && <Text style={styles.subtitle}>Auditoria Livre</Text>}
+        {conectado === true && <TouchableOpacity style={styles.actionCard} onPress={() => navigation.navigate('Tarefas')}>
           <Text style={styles.actionTitle}>Tarefas de campo</Text>
           <Text style={styles.actionDesc}>Consultar tarefas, entregas e retiradas</Text>
-        </TouchableOpacity>
+        </TouchableOpacity>}
+        {conectado === true && <TouchableOpacity accessibilityRole="button" style={styles.logoutButton} onPress={async () => {
+          await container.configDs.sairDaEmpresa();
+          setStatusDispositivo(undefined);
+          await Promise.all([atualizarRegra(), recarregar()]);
+        }}>
+          <Text style={styles.logoutText}>Sair da empresa</Text>
+        </TouchableOpacity>}
 
         <Text style={styles.sectionTitle}>Nova Contagem</Text>
         <View style={styles.actionRow}>
@@ -156,7 +168,7 @@ export function HomeScreen({navigation}: Props) {
           </TouchableOpacity>
         </View>
 
-        <View
+        {conectado === true && <View
           style={[
             styles.ruleCard,
             !estaDentroHorarioPermitido(regra) && styles.ruleCardWarn,
@@ -178,7 +190,7 @@ export function HomeScreen({navigation}: Props) {
               Fora da janela de horário permitida para envio ({formatarJanelaHorario(regra)}).
             </Text>
           )}
-        </View>
+        </View>}
 
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionTitleNoMargin}>Últimas Contagens</Text>
@@ -191,7 +203,7 @@ export function HomeScreen({navigation}: Props) {
           <Text style={styles.emptyText}>Nenhuma contagem salva ainda.</Text>
         ) : (
           contagensRecentes.map(item => {
-            const dataFormatada = new Date(item.criadoEm).toLocaleString();
+            const dataFormatada = formatarDataHoraPtBr(item.criadoEm);
             const local = item.endereco
               ? item.endereco
               : item.latitude && item.longitude
@@ -203,15 +215,24 @@ export function HomeScreen({navigation}: Props) {
               .join(', ');
 
             const textoFinal = `Total: ${item.totalConfirmado} (${resumoItens})`;
+            const badge = conectado !== true
+              ? {label: 'Neste aparelho', box: styles.syncLocal, text: styles.syncTextLocal}
+              : item.estadoEnvio === 'revogado'
+                ? {label: 'Desincronizado', box: styles.syncRevogado, text: styles.syncTextRevogado}
+                : item.sincronizado
+                  ? {label: 'Sincronizado', box: styles.syncOk, text: styles.syncTextOk}
+                  : item.estadoEnvio === 'incerto'
+                    ? {label: 'Envio a confirmar', box: styles.syncPendente, text: styles.syncTextPendente}
+                    : {label: 'Pendente', box: styles.syncPendente, text: styles.syncTextPendente};
 
             return (
               <View key={item.id} style={styles.historyCard}>
                 <View style={styles.historyInfo}>
                   <View style={styles.historyTopRow}>
                     <Text style={styles.historyDate}>{dataFormatada}</Text>
-                    <View style={[styles.syncBadge, item.sincronizado ? styles.syncOk : styles.syncPendente]}>
-                      <Text style={[styles.syncText, item.sincronizado ? styles.syncTextOk : styles.syncTextPendente]}>
-                        {item.sincronizado ? 'Sincronizado' : 'Pendente'}
+                    <View style={[styles.syncBadge, badge.box]}>
+                      <Text style={[styles.syncText, badge.text]}>
+                        {badge.label}
                       </Text>
                     </View>
                   </View>
@@ -237,9 +258,8 @@ export function HomeScreen({navigation}: Props) {
         onStatusChanged={(ok, status) => {
           setConectado(ok);
           setStatusDispositivo(status);
-          if (ok) {
-            atualizarRegra();
-          }
+          atualizarRegra();
+          recarregar();
         }}
       />
     </SafeAreaView>
@@ -258,6 +278,8 @@ const styles = StyleSheet.create({
   },
   greeting: {fontSize: 24, fontWeight: 'bold', color: '#1A1A1A'},
   subtitle: {fontSize: 13, color: '#64748B', marginTop: 4},
+  logoutButton: {alignSelf: 'flex-start', paddingVertical: 6, marginTop: 6, marginBottom: 16},
+  logoutText: {fontSize: 13, color: '#64748B', fontWeight: '600'},
   configButton: {alignItems: 'center'},
   avatarContainer: {
     width: 48,
@@ -361,8 +383,12 @@ const styles = StyleSheet.create({
   syncBadge: {paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999},
   syncOk: {backgroundColor: '#DCFCE7'},
   syncPendente: {backgroundColor: '#FEF3C7'},
+  syncRevogado: {backgroundColor: '#FEE2E2'},
+  syncLocal: {backgroundColor: '#E2E8F0'},
   syncText: {fontSize: 11, fontWeight: '700'},
   syncTextOk: {color: '#166534'},
   syncTextPendente: {color: '#92400E'},
+  syncTextRevogado: {color: '#B91C1C'},
+  syncTextLocal: {color: '#334155'},
   linkText: {color: '#007AFF', fontWeight: 'bold'},
 });

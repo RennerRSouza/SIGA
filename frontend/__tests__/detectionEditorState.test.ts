@@ -72,6 +72,17 @@ describe('editor de deteccoes', () => {
     expect(countByClass(items)).toEqual({'Black-Fold-Table': 1, Gradil: 1});
     expect(editAtPoint(items, 'remove', p, rect, t, null)).toEqual([table]);
   });
+  it('permite corrigir classes de modelos diferentes sem misturar os totais', () => {
+    const transform = {scale: 2, x: -35, y: 12};
+    const ponto = (x: number) => imageToViewport({x, y: 0.5}, rect, transform);
+    const cadeira = {classId: 61, label: 'efficientdet_lite2_61'};
+    const comGradil = editAtPoint([table], 'add', ponto(0.6), rect, transform, cls);
+    const comCadeira = editAtPoint(comGradil, 'add', ponto(0.8), rect, transform, cadeira);
+    expect(countByClass(comCadeira)).toEqual({'Black-Fold-Table': 1, Gradil: 1, efficientdet_lite2_61: 1});
+    expect(editAtPoint(comCadeira, 'navigate', ponto(0.6), rect, transform, null)).toBe(comCadeira);
+    const restante = editAtPoint(comCadeira, 'remove', ponto(0.6), rect, transform, null);
+    expect(countByClass(restante)).toEqual({'Black-Fold-Table': 1, efficientdet_lite2_61: 1});
+  });
   it('mantem estado original e descarta o redo ao editar apos undo', () => {
     const initial = [table];
     let h = createEditorHistory(initial);

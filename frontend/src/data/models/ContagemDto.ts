@@ -11,6 +11,7 @@ export interface ContagemRow {
   modelo_versao: string;
   criado_em: number;
   sincronizado: number;
+  estado_envio?: Contagem['estadoEnvio'] | null;
   justificativa?: string | null;
   camera_pitch?: number | null;
   camera_roll?: number | null;
@@ -30,6 +31,7 @@ export const toRow = (c: Contagem): ContagemRow => ({
   modelo_versao: c.modeloVersao,
   criado_em: c.criadoEm,
   sincronizado: c.sincronizado ? 1 : 0,
+  estado_envio: c.estadoEnvio ?? (c.sincronizado ? 'enviado' : 'pendente'),
   justificativa: c.justificativa ?? null,
   camera_pitch: c.cameraPitch ?? null,
   camera_roll: c.cameraRoll ?? null,
@@ -49,6 +51,7 @@ export const fromRow = (r: ContagemRow): Contagem => ({
   modeloVersao: r.modelo_versao,
   criadoEm: r.criado_em,
   sincronizado: r.sincronizado === 1,
+  estadoEnvio: r.estado_envio ?? (r.sincronizado === 1 ? 'enviado' : 'incerto'),
   justificativa: r.justificativa ?? undefined,
   cameraPitch: r.camera_pitch ?? undefined,
   cameraRoll: r.camera_roll ?? undefined,

@@ -1,4 +1,4 @@
-import {fromByteArray, toByteArray} from 'base64-js';
+import {fromByteArray} from 'base64-js';
 import jpeg from 'jpeg-js';
 import RNFS from 'react-native-fs';
 import {preprocessImage} from '../src/core/ai/imagePreprocess';
@@ -67,17 +67,19 @@ it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marc
   const width = etapa === 'Entrega' ? 160 : 80;
   const height = etapa === 'Entrega' ? 80 : 160;
   const foto = jpeg.encode({width, height, data: new Uint8Array(width * height * 4).fill(255)}, 90);
-  (RNFS.readFile as jest.Mock).mockResolvedValue(fromByteArray(foto.data));
+  const captureBase64 = fromByteArray(foto.data);
+  (RNFS.readFile as jest.Mock).mockResolvedValue(captureBase64);
   const api = new DjangoSyncDataSource();
   const insert = jest.fn<Promise<void>, [ContagemRow]>().mockResolvedValue(undefined);
   const ds = {
     insert,
     selectPendentes: jest.fn(async () => JSON.parse(JSON.stringify([insert.mock.calls[0][0]]))),
     marcarSincronizado: jest.fn().mockResolvedValue(undefined),
+    atualizarEnvio: jest.fn().mockResolvedValue(undefined),
+    iniciarEnvio: jest.fn().mockResolvedValue(true),
   } as unknown as SqliteContagemDataSource;
-  const persistir = async () => 'file:///persistida.jpg';
+  const persistir = jest.fn(async (_uri: string, id: string) => `file:///${id}.jpg`);
   const repo = new ContagemRepositoryImpl(ds, persistir, api);
-  const remark = {x: 0.25, y: 0.375, width: 0.5, height: 0.25};
   const tarefa = {tarefaId: 'tarefa', pedidoId: 'pedido', titulo: 'Evento', etapa};
   const contagem: Contagem = {
     id: '550e8400-e29b-41d4-a716-446655440000',
@@ -88,7 +90,7 @@ it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marc
     modeloVersao: 'teste',
     criadoEm: 1700000000000,
     sincronizado: false,
-    evidencia: {tarefa, marcacoes: [{box: {x: 0, y: 0, width: 0.1, height: 0.1}, maskBox: remark}]},
+    evidencia: {tarefa, fotoResultadoUri: 'file:///cache/resultado.jpg'},
   };
   mockFetch.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(response(201, {}));
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -98,7 +100,10 @@ it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marc
     warn.mockRestore();
   }
   expect(ds.marcarSincronizado).not.toHaveBeenCalled();
-  expect(JSON.parse(insert.mock.calls[0][0].evidencia ?? '')).toEqual(contagem.evidencia);
+  expect(persistir).toHaveBeenCalledWith('file:///cache/resultado.jpg', `${contagem.id}-resultado`);
+  expect(JSON.parse(insert.mock.calls[0][0].evidencia ?? '')).toEqual({
+    tarefa, fotoResultadoUri: `file:///${contagem.id}-resultado.jpg`,
+  });
 
   // Reabre o repositório e lê apenas a linha persistida.
   expect(await new ContagemRepositoryImpl(ds, persistir, api).sincronizarPendentes()).toEqual({
@@ -113,11 +118,8 @@ it.each(['Entrega', 'Retirada'] as const)('reenvia %s com o mesmo ID e foto marc
   });
   expect(body.solicitacao_id).toBeUndefined();
   expect(body.itens[0].qtd_confirmada_humano).toBe(1);
-  const decoded = jpeg.decode(toByteArray(body.itens[0].foto_base64), {useTArray: true});
-  expect([decoded.width, decoded.height]).toEqual([width, height]);
-  const pixelR = (x: number, y: number) => decoded.data[(y * width + x) * 4];
-  expect(pixelR(width / 2, height * 0.375)).toBeLessThan(200);
-  expect(pixelR(width / 2, height / 2)).toBeGreaterThan(230);
+  expect(body.itens[0].foto_base64).toBe(captureBase64);
+  expect(RNFS.readFile).toHaveBeenLastCalledWith(`/${contagem.id}-resultado.jpg`, 'base64');
 });
 
 it.each([[160, 80], [80, 160]])('remove as margens do tensor Standard em foto %ix%i', async (width, height) => {

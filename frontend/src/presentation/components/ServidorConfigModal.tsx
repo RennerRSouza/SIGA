@@ -102,7 +102,7 @@ export function ServidorConfigModal({visible, onClose, onStatusChanged}: Props) 
       <View style={styles.backdrop}>
         <View style={styles.card}>
           <ScrollView showsVerticalScrollIndicator={false}>
-            <Text style={styles.titulo}>Servidor SIGA</Text>
+            <Text style={styles.titulo}>Entrar na empresa</Text>
             <Text style={styles.subtitulo}>
               Informe a URL do servidor e as credenciais do operador.
             </Text>
@@ -163,7 +163,7 @@ export function ServidorConfigModal({visible, onClose, onStatusChanged}: Props) 
                 {testando ? (
                   <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
-                  <Text style={styles.btnPriTexto}>Salvar e Testar Conexão</Text>
+                  <Text style={styles.btnPriTexto}>Entrar</Text>
                 )}
               </TouchableOpacity>
             </View>

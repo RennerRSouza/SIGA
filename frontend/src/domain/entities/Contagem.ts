@@ -1,5 +1,3 @@
-import type {Detection} from './Detection';
-
 export interface ContextoTarefa {
   tarefaId: string;
   titulo: string;
@@ -9,10 +7,11 @@ export interface ContextoTarefa {
 
 export interface EvidenciaContagem {
   tarefa?: ContextoTarefa;
-  marcacoes?: Pick<Detection, 'box' | 'maskBox'>[];
+  fotoResultadoUri?: string;
 }
 
 export interface Contagem {
+  estadoEnvio?: 'pendente' | 'incerto' | 'enviado' | 'revogado';
   evidencia?: EvidenciaContagem;
   id: string;
   imageUri: string;

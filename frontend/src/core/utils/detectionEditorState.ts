@@ -6,7 +6,7 @@ import {imageToViewport, viewportToImage} from './imageCoordinates';
 import type {ImageRect, ImageTransform, Point} from './imageCoordinates';
 
 export type EditorTool = 'navigate' | 'remove' | 'add';
-export interface EditorClass {classId: number; label: string}
+export interface EditorClass {classId: number; label: string; name?: string}
 export interface EditorHistory {past: readonly Detection[][]; present: Detection[]; future: readonly Detection[][]}
 export type EditorAction = {type: 'replace'; detections: Detection[]} | {type: 'undo'} | {type: 'redo'} |
   {type: 'tap'; tool: EditorTool; point: Point; rect: ImageRect; transform: ImageTransform; selectedClass: EditorClass | null; cameraPitch?: number | null; frame?: OrientationFrame; layoutMode?: MarkerLayoutMode};

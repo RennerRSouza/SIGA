@@ -22,7 +22,7 @@ export class SalvarContagem {
     latitude?: number | null;
     longitude?: number | null;
     endereco?: string | null;
-  }): Promise<Contagem> {
+  }, escopoEsperado?: string): Promise<Contagem> {
     if (params.totalConfirmado < 0) {
       throw new Error('O total confirmado não pode ser negativo.');
     }
@@ -42,7 +42,7 @@ export class SalvarContagem {
       totalConfirmado: params.totalConfirmado,
       porClasse: params.resultado.porClasse,
       porClasseConfirmada: params.porClasseConfirmada,
-      modeloVersao: this.modeloVersao,
+      modeloVersao: params.resultado.modeloVersao ?? this.modeloVersao,
       criadoEm: params.criadoEm ?? Date.now(),
       sincronizado: false,
       justificativa: params.justificativa,
@@ -53,7 +53,8 @@ export class SalvarContagem {
       endereco: params.endereco ?? null,
     };
 
-    await this.repo.salvar(contagem);
+    if (escopoEsperado === undefined) await this.repo.salvar(contagem);
+    else await this.repo.salvar(contagem, escopoEsperado);
     return contagem;
   }
 }

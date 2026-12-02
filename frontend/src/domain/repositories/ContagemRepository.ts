@@ -7,7 +7,7 @@ export interface SyncPendentesResumo {
 }
 
 export interface ContagemRepository {
-  salvar(contagem: Contagem): Promise<void>;
+  salvar(contagem: Contagem, escopoEsperado?: string): Promise<void>;
   listar(): Promise<Contagem[]>;
   sincronizarPendentes?(): Promise<SyncPendentesResumo>;
 }

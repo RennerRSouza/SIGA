@@ -1,5 +1,10 @@
 /* eslint-env jest */
 
+jest.mock('react-native-view-shot', () => ({
+  captureRef: jest.fn(),
+  releaseCapture: jest.fn(),
+}));
+
 jest.mock('react-native-vision-camera', () => ({
   Camera: () => null,
   useCameraDevice: jest.fn(() => ({id: 'back'})),

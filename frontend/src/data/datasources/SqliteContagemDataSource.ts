@@ -2,11 +2,11 @@ import {db} from '../../core/database/database';
 import {ContagemRow} from '../models/ContagemDto';
 
 export class SqliteContagemDataSource {
-  async insert(r: ContagemRow): Promise<void> {
+  async insert(r: ContagemRow, escopo = 'legado'): Promise<void> {
     await db.execute(
       `INSERT OR REPLACE INTO contagens
-       (id, image_uri, total_detectado, total_confirmado, por_classe, modelo_versao, criado_em, sincronizado, justificativa, camera_pitch, camera_roll, latitude, longitude, endereco, por_classe_confirmada, evidencia)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id, image_uri, total_detectado, total_confirmado, por_classe, modelo_versao, criado_em, sincronizado, justificativa, camera_pitch, camera_roll, latitude, longitude, endereco, por_classe_confirmada, evidencia, estado_envio, escopo)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         r.id,
         r.image_uri,
@@ -24,21 +24,41 @@ export class SqliteContagemDataSource {
         r.endereco ?? null,
         r.por_classe_confirmada ?? null,
         r.evidencia ?? null,
+        r.estado_envio ?? null,
+        escopo,
       ],
     );
   }
 
-  async selectAll(): Promise<ContagemRow[]> {
-    const res: any = await db.execute('SELECT * FROM contagens ORDER BY criado_em DESC');
+  async selectAll(escopo = 'legado'): Promise<ContagemRow[]> {
+    const res: any = await db.execute('SELECT * FROM contagens WHERE escopo = ? ORDER BY criado_em DESC', [escopo]);
     return Array.isArray(res.rows) ? res.rows : res.rows?._array ?? [];
   }
 
-  async selectPendentes(): Promise<ContagemRow[]> {
-    const res: any = await db.execute('SELECT * FROM contagens WHERE sincronizado = 0 ORDER BY criado_em ASC');
+  async selectPendentes(escopo = 'legado'): Promise<ContagemRow[]> {
+    const res: any = await db.execute("SELECT * FROM contagens WHERE escopo = ? AND sincronizado = 0 AND COALESCE(estado_envio, 'incerto') <> 'revogado' ORDER BY criado_em ASC", [escopo]);
     return Array.isArray(res.rows) ? res.rows : res.rows?._array ?? [];
   }
 
   async marcarSincronizado(id: string): Promise<void> {
-    await db.execute('UPDATE contagens SET sincronizado = 1 WHERE id = ?', [id]);
+    await this.atualizarEnvio(id, 'enviado');
+  }
+
+  async atualizarEnvio(id: string, estado: NonNullable<ContagemRow['estado_envio']>): Promise<void> {
+    await db.execute('UPDATE contagens SET estado_envio = ?, sincronizado = ? WHERE id = ?',
+      [estado, estado === 'enviado' ? 1 : 0, id]);
+  }
+
+  async iniciarEnvio(id: string, escopo = 'legado'): Promise<boolean> {
+    const res = await db.execute(
+      "UPDATE contagens SET estado_envio = 'incerto' WHERE id = ? AND escopo = ? AND sincronizado = 0 AND COALESCE(estado_envio, 'incerto') IN ('pendente', 'incerto')",
+      [id, escopo],
+    );
+    return res.rowsAffected === 1;
+  }
+
+  async excluirPendente(id: string, escopo = 'legado'): Promise<boolean> {
+    const res = await db.execute("DELETE FROM contagens WHERE id = ? AND escopo = ? AND estado_envio = 'pendente' AND sincronizado = 0", [id, escopo]);
+    return res.rowsAffected === 1;
   }
 }
