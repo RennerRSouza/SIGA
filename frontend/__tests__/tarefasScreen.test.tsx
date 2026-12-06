@@ -13,7 +13,7 @@ jest.mock('@react-navigation/native', () => ({
 it('mostra o pedido atribuído, inicia a entrega e recarrega após conflito ou aceite', async () => {
   const pedido = {
     id: 'pedido', cliente: 'Cliente Teste', endereco: 'Rua Teste', cep: '12345',
-    inicio: '2026-11-30T10:00:00Z', fim: '2026-12-01T10:00:00Z', itens: ['Gradil × 4'],
+    inicio: '2026-11-30T10:00:00Z', fim: '2026-12-01T10:00:00Z', itens: ['Gradil × 4'], status_logistica: 'AGUARDANDO',
   };
   const aberta: TarefaCampo = {id: 'aberta', aberta: true, titulo: 'Tarefa aberta', mensagem: '', aceita_em: null, solicitacao: null};
   const atribuida: TarefaCampo = {...aberta, id: 'atribuida', aberta: false, titulo: 'Tarefa direta', solicitacao: pedido};
@@ -21,9 +21,10 @@ it('mostra o pedido atribuído, inicia a entrega e recarrega após conflito ou a
   const listar = jest.spyOn(container.syncApi, 'listarTarefas')
     .mockResolvedValueOnce([aberta, atribuida])
     .mockResolvedValueOnce([atribuida])
-    .mockResolvedValueOnce([{...atribuida, aceita_em: aceitaEm}]);
+    .mockResolvedValue([{...atribuida, aceita_em: aceitaEm}]);
   const aceitar = jest.spyOn(container.syncApi, 'aceitarTarefa')
     .mockResolvedValueOnce('conflito').mockResolvedValueOnce({aceitaEm});
+  const lotes = jest.spyOn(container.repo, 'listar').mockResolvedValue([]);
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   const navigate = jest.fn();
   const props = {route: {name: 'Tarefas', key: 'tarefas'}, navigation: {navigate}} as unknown as
@@ -51,12 +52,13 @@ it('mostra o pedido atribuído, inicia a entrega e recarrega após conflito ou a
     expect(text()).toContain('Aceita por você');
     expect(buttons('Aceitar tarefa')).toHaveLength(0);
     expect(buttons('Contar entrega')).toHaveLength(1);
-    await renderer.act(async () => { buttons('Contar entrega')[0].props.onPress(); });
+    await renderer.act(async () => { await buttons('Contar entrega')[0].props.onPress(); });
     expect(navigate).toHaveBeenCalledWith('Camera', {
       tarefa: {tarefaId: 'atribuida', pedidoId: 'pedido', titulo: 'Tarefa direta', etapa: 'Entrega'},
     });
   } finally {
     await renderer.act(async () => { tree?.unmount(); });
+    lotes.mockRestore();
     alert.mockRestore();
     aceitar.mockRestore();
     listar.mockRestore();

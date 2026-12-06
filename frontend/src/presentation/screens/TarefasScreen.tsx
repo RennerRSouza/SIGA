@@ -5,6 +5,7 @@ import {ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, Text, 
 import {container} from '../../core/di/container';
 import {theme} from '../../core/theme';
 import type {TarefaCampo} from '../../data/datasources/DjangoSyncDataSource';
+import {impedimentoDeEtapa} from '../utils/etapaTarefa';
 import type {ContextoTarefa} from '../../domain/entities/Contagem';
 import {PrimaryButton} from '../components/PrimaryButton';
 import type {RootStackParamList} from '../navigation/types';
@@ -23,6 +24,7 @@ export function TarefasScreen({navigation}: Props) {
   const [aceitando, setAceitando] = useState(false);
   const requisicao = useRef(0);
   const emAceite = useRef(false);
+  const verificandoEtapa = useRef(false);
 
   const carregar = React.useCallback(async () => {
     const atual = ++requisicao.current;
@@ -33,6 +35,7 @@ export function TarefasScreen({navigation}: Props) {
       if (atual === requisicao.current) setTarefas(lista);
     } catch (error) {
       if (atual === requisicao.current) {
+        setTarefas([]);
         setErro(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -68,10 +71,30 @@ export function TarefasScreen({navigation}: Props) {
     }
   };
 
-  const iniciar = (tarefa: TarefaCampo, etapa: ContextoTarefa['etapa']) => {
-    navigation.navigate('Camera', {
-      tarefa: {tarefaId: tarefa.id, titulo: tarefa.titulo, pedidoId: tarefa.solicitacao?.id, etapa},
-    });
+  const iniciar = async (tarefa: TarefaCampo, etapa: ContextoTarefa['etapa']) => {
+    if (verificandoEtapa.current) return;
+    verificandoEtapa.current = true;
+    const atual = requisicao.current;
+    setCarregando(true);
+    try {
+      const [lista, lotes] = await Promise.all([container.syncApi.listarTarefas(), container.repo.listar()]);
+      if (atual !== requisicao.current) return;
+      setTarefas(lista);
+      const vigente = lista.find(item => item.id === tarefa.id);
+      const motivo = impedimentoDeEtapa(vigente, etapa, lotes);
+      if (motivo || vigente?.solicitacao?.id !== tarefa.solicitacao?.id) {
+        Alert.alert('Conferência indisponível', motivo || 'O pedido mudou. Confira a tarefa atualizada.');
+        return;
+      }
+      navigation.navigate('Camera', {
+        tarefa: {tarefaId: tarefa.id, titulo: tarefa.titulo, pedidoId: tarefa.solicitacao?.id, etapa},
+      });
+    } catch {
+      if (atual === requisicao.current) Alert.alert('Conferência indisponível', 'Reconecte para confirmar o estado da tarefa.');
+    } finally {
+      verificandoEtapa.current = false;
+      if (atual === requisicao.current) setCarregando(false);
+    }
   };
 
   return (
@@ -100,6 +123,7 @@ export function TarefasScreen({navigation}: Props) {
                 <Text style={styles.title}>{pedido.cliente}</Text>
                 <Text style={styles.text}>{[pedido.endereco, pedido.cep].filter(Boolean).join(' · ')}</Text>
                 <Text style={styles.text}>{formatarData(pedido.inicio)} até {formatarData(pedido.fim)}</Text>
+                {pedido.status_logistica === 'RETIRADA_REALIZADA' && <Text style={styles.status}>Retirada concluída · conferência encerrada</Text>}
                 {pedido.itens.map((item, index) => <Text key={index} style={styles.text}>• {item}</Text>)}
               </View>
             )}
@@ -108,8 +132,8 @@ export function TarefasScreen({navigation}: Props) {
             )}
             {!tarefa.aberta && tarefa.aceita_em && pedido && (
               <View style={styles.actions}>
-                <PrimaryButton label="Contar entrega" onPress={() => iniciar(tarefa, 'Entrega')} disabled={aceitando || entregaConcluida} />
-                <PrimaryButton label="Contar retirada" onPress={() => iniciar(tarefa, 'Retirada')} disabled={aceitando || (pedido.status_logistica !== undefined && (!entregaConcluida || pedido.status_logistica === 'RETIRADA_REALIZADA'))} variant="ghost" />
+                <PrimaryButton label="Contar entrega" onPress={() => iniciar(tarefa, 'Entrega')} disabled={carregando || aceitando || entregaConcluida} />
+                <PrimaryButton label="Contar retirada" onPress={() => iniciar(tarefa, 'Retirada')} disabled={carregando || aceitando || (pedido.status_logistica !== undefined && (!entregaConcluida || pedido.status_logistica === 'RETIRADA_REALIZADA'))} variant="ghost" />
               </View>
             )}
           </View>
