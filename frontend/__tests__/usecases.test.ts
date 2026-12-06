@@ -66,6 +66,47 @@ describe('ContarObjetos', () => {
       now.mockRestore();
     }
   });
+
+  it('conta múltiplos objetos YOLO selecionados em uma única inferência e zera selecionados sem detecção', async () => {
+    const detect = jest.fn(async () => [
+      {box: {x: 0.2, y: 0.5, width: 0.04, height: 0.04}, score: 0.9, classId: 3, label: 'table_joint'},
+      {box: {x: 0.5, y: 0.5, width: 0.04, height: 0.04}, score: 0.9, classId: 0, label: 'Black-Fold-Table'},
+    ]);
+    const uc = new ContarObjetos({detect});
+    const res = await uc.execute('file://x.jpg', undefined, {enableRowFilter: false}, [
+      {codigo: 'mesa_bistro', nome: 'Bistrô Marrom', rotulo: 'table_joint', modelo: 'yolo', indice: 3},
+      {codigo: 'gradil', nome: 'Gradil', rotulo: 'Gradil', modelo: 'yolo', indice: 2},
+    ]);
+
+    expect(detect).toHaveBeenCalledTimes(1);
+    expect(res.detections.map(d => d.label)).toEqual(['table_joint']);
+    expect(res.porClasse).toEqual({table_joint: 1, Gradil: 0});
+    expect(res.total).toBe(1);
+    expect(res.modeloVersao).toBeUndefined();
+  });
+
+  it('combina YOLO e EfficientDet em seleção mista chamando detectMany uma vez', async () => {
+    const yoloDetect = jest.fn(async () => [
+      {box: {x: 0.2, y: 0.5, width: 0.05, height: 0.05}, score: 0.9, classId: 2, label: 'Gradil'},
+    ]);
+    const efficientDetectMany = jest.fn(async () => [
+      {box: {x: 0.6, y: 0.4, width: 0.1, height: 0.3}, score: 0.85, classId: 0, label: 'efficientdet_lite2_0'},
+    ]);
+    const uc = new ContarObjetos(
+      {detect: yoloDetect},
+      {detect: jest.fn(), detectMany: efficientDetectMany} as any,
+    );
+    const res = await uc.execute('file://x.jpg', undefined, {enableRowFilter: false}, [
+      {codigo: 'gradil', nome: 'Gradil', rotulo: 'Gradil', modelo: 'yolo', indice: 2},
+      {codigo: 'efficientdet_lite2_0', nome: 'Pessoa', rotulo: 'person', modelo: 'efficientdet_lite2', indice: 0},
+    ]);
+
+    expect(yoloDetect).toHaveBeenCalledTimes(1);
+    expect(efficientDetectMany).toHaveBeenCalledTimes(1);
+    expect(res.total).toBe(2);
+    expect(res.porClasse).toEqual({Gradil: 1, efficientdet_lite2_0: 1});
+    expect(res.modeloVersao).toBe('yolo26+efficientdet-lite2-fp16-v1');
+  });
 });
 
 describe('SalvarContagem', () => {

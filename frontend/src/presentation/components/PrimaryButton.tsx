@@ -10,14 +10,18 @@ interface Props {
 }
 
 export function PrimaryButton({label, onPress, disabled, variant = 'primary'}: Props) {
+  const isGhost = variant === 'ghost';
+
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
       onPress={onPress}
-      style={[styles.base, variant === 'ghost' ? styles.ghost : styles.primary, disabled && styles.disabled]}>
-      <Text style={styles.text}>{label}</Text>
+      style={[styles.base, isGhost ? styles.ghost : styles.primary, disabled && styles.disabled]}>
+      <Text style={[styles.text, isGhost ? styles.textGhost : styles.textPrimary]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -27,5 +31,7 @@ const styles = StyleSheet.create({
   primary: {backgroundColor: theme.colors.primary},
   ghost: {backgroundColor: theme.colors.surface},
   disabled: {opacity: 0.5},
-  text: {color: theme.colors.text, fontSize: theme.font.body, fontWeight: '600'},
+  text: {fontSize: theme.font.body, fontWeight: '600'},
+  textPrimary: {color: '#FFFFFF'},
+  textGhost: {color: theme.colors.text},
 });

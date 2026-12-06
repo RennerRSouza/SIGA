@@ -46,30 +46,43 @@ export class ContarObjetos {
     imageUri: string,
     cameraPitch?: number | null,
     analysisOptions?: Partial<DevAnalysisOptions>,
-    object?: AnalysisObject,
+    objects?: AnalysisObject | readonly AnalysisObject[],
   ): Promise<ResultadoContagem> {
     const opts = mergeDevAnalysisOptions(getDevAnalysisOptions(), analysisOptions);
     const inicio = Date.now();
-    const isEfficient = object?.modelo === 'efficientdet_lite2';
-    let rawDetections: Detection[];
-    if (isEfficient) {
+    const selected = objects ? (Array.isArray(objects) ? objects : [objects]) : [];
+    const yoloObjects = selected.filter(o => o.modelo !== 'efficientdet_lite2');
+    const efficientObjects = selected.filter(o => o.modelo === 'efficientdet_lite2');
+
+    let yoloRaw: Detection[] = [];
+    if (selected.length === 0 || yoloObjects.length > 0) {
+      yoloRaw = await this.detector.detect(imageUri, opts);
+    }
+
+    let efficientDetections: Detection[] = [];
+    if (efficientObjects.length > 0) {
       if (!this.efficientDet) throw new Error('Modelo indisponível.');
-      rawDetections = await this.efficientDet.detect(imageUri, object);
-    } else {
-      rawDetections = await this.detector.detect(imageUri, opts);
+      efficientDetections = typeof this.efficientDet.detectMany === 'function'
+        ? await this.efficientDet.detectMany(imageUri, efficientObjects)
+        : (await Promise.all(efficientObjects.map(o => this.efficientDet!.detect(imageUri, o)))).flat();
     }
     const inferenceMs = Date.now() - inicio;
 
-    const detectionsVisiveis = rawDetections.filter(
-      d => object ? isEfficient || d.label === object.rotulo : !CLASSES_OCULTAS_NA_TELA.has(d.label.toLowerCase()),
+    const allowedYoloLabels = new Set(yoloObjects.map(o => o.rotulo));
+    const yoloVisiveis = yoloRaw.filter(
+      d => selected.length > 0 ? allowedYoloLabels.has(d.label) : !CLASSES_OCULTAS_NA_TELA.has(d.label.toLowerCase()),
     );
 
     const postInicio = Date.now();
-    let detections: Detection[];
+    let yoloDetections: Detection[];
     let diagnostics: TableRowFilterDiagnostics | undefined;
     let assumedNoAiCount = 0;
 
-    if (!isEfficient && opts.enableRowFilter && (!object || object.codigo === 'mesa_bistro')) {
+    const shouldFilterRows = opts.enableRowFilter && (
+      selected.length === 0 || yoloObjects.some(o => o.codigo === 'mesa_bistro')
+    );
+
+    if (yoloVisiveis.length > 0 && shouldFilterRows) {
       let imageRgba: ImageRgbaBuffer | undefined;
       if (opts.enableScrewVerification) {
         try {
@@ -78,48 +91,57 @@ export class ContarObjetos {
           imageRgba = undefined;
         }
       }
-      const res = filtrarEParearDeteccoesComDiagnostico(detectionsVisiveis, {
+      const res = filtrarEParearDeteccoesComDiagnostico(yoloVisiveis, {
         cameraPitch,
         imageRgba,
         enableScrewVerification: opts.enableScrewVerification,
       });
-      detections = res.detections;
+      yoloDetections = res.detections;
       diagnostics = res.diagnostics;
       assumedNoAiCount = res.diagnostics.counts.assumedNoAiTables;
     } else {
-      detections = detectionsVisiveis;
+      yoloDetections = yoloVisiveis;
     }
     const postprocessMs = Date.now() - postInicio;
 
-    const rotulo = object && (isEfficient ? object.codigo : object.rotulo);
-    const porClasse: Record<string, number> = rotulo
-      ? {[rotulo]: 0}
-      : {};
+    const detections = [...yoloDetections, ...efficientDetections];
+    const porClasse: Record<string, number> = {};
+    for (const o of selected) {
+      const key = o.modelo === 'efficientdet_lite2' ? o.codigo : o.rotulo;
+      porClasse[key] = 0;
+    }
     for (const d of detections) {
       porClasse[d.label] = (porClasse[d.label] ?? 0) + 1;
     }
 
     const totalAjustado = Object.values(porClasse).reduce((acc, count) => acc + count, 0);
+    const hasYolo = selected.length === 0 || yoloObjects.length > 0;
+    const hasEfficient = efficientObjects.length > 0;
     const sahiTileCount =
       opts.sahi.mode === 'top3x2' ? 8 : opts.sahi.gridRows * opts.sahi.gridCols;
     const tileCount =
-      !isEfficient && opts.method === 'sahi'
+      hasYolo && opts.method === 'sahi'
         ? sahiTileCount + (opts.sahi.includeFullImage ? 1 : 0)
         : 1;
+    const modeloVersao = hasEfficient && yoloObjects.length > 0
+      ? 'yolo26+efficientdet-lite2-fp16-v1'
+      : hasEfficient
+        ? 'efficientdet-lite2-fp16-v1'
+        : undefined;
 
     return {
-      modeloVersao: isEfficient ? 'efficientdet-lite2-fp16-v1' : undefined,
+      modeloVersao,
       detections,
       porClasse,
       total: totalAjustado,
       duracaoMs: Date.now() - inicio,
-      rawDetections: detectionsVisiveis,
+      rawDetections: yoloVisiveis,
       diagnostics,
       frame: diagnostics?.frame,
       assumedNoAiCount,
       modelKey: opts.modelKey,
-      method: isEfficient ? 'standard' : opts.method,
-      sahiMode: !isEfficient && opts.method === 'sahi' ? opts.sahi.mode : undefined,
+      method: hasYolo ? opts.method : 'standard',
+      sahiMode: hasYolo && opts.method === 'sahi' ? opts.sahi.mode : undefined,
       inferenceMs,
       postprocessMs,
       tileCount,

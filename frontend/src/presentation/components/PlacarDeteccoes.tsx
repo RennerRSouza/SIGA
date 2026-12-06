@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
+import {markerColor} from './DetectionMarkerLayer';
 
 type ContagemResultado = {
   porClasse: Record<string, number>;
@@ -23,7 +24,10 @@ export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado }) => {
       
       {groupObjectCounts(resultado.porClasse).map(([classe, quantidade]) => (
         <View key={classe} style={styles.linhaClasse}>
-          <Text style={styles.textoClasse}>{objectDisplayName(classe)}</Text>
+          <View style={styles.classeComCor}>
+            <View style={[styles.corDot, {backgroundColor: markerColor(classe)}]} />
+            <Text style={styles.textoClasse}>{objectDisplayName(classe)}</Text>
+          </View>
           <Text style={styles.textoQuantidade}>{quantidade}</Text>
         </View>
       ))}
@@ -61,7 +65,18 @@ const styles = StyleSheet.create({
   linhaClasse: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 6,
+  },
+  classeComCor: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  corDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
   textoClasse: {
     color: '#FFFFFF',

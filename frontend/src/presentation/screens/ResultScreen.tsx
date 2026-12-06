@@ -20,6 +20,7 @@ import {
   estaDentroHorarioPermitido,
   formatarJanelaHorario,
 } from '../../data/datasources/AppConfigDataSource';
+import { AnalysisOptionsBar } from '../components/AnalysisOptionsBar';
 import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
@@ -40,7 +41,8 @@ export function ResultScreen({ route, navigation }: Props) {
   const [catalogo, setCatalogo] = useState<AnalysisObject[] | null>(null);
   const [falhaCatalogo, setFalhaCatalogo] = useState('');
   const [busca, setBusca] = useState('');
-  const [objeto, setObjeto] = useState<AnalysisObject | null>(null);
+  const [selecionados, setSelecionados] = useState<AnalysisObject[]>([]);
+  const [objetosConfirmados, setObjetosConfirmados] = useState<AnalysisObject[] | null>(null);
   const [escopo, setEscopo] = useState('livre');
 
   useEffect(() => {
@@ -75,7 +77,15 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch, objeto, escopo);
+  } = useContagemFlow(imageUri, cameraPitch, objetosConfirmados, escopo);
+
+  const alternarObjeto = (item: AnalysisObject) => {
+    setSelecionados(prev =>
+      prev.some(o => o.codigo === item.codigo)
+        ? prev.filter(o => o.codigo !== item.codigo)
+        : [...prev, item],
+    );
+  };
 
   const onSalvar = async () => {
     if (capturing.current) return;
@@ -135,35 +145,82 @@ export function ResultScreen({ route, navigation }: Props) {
     }
   };
 
-  if (!objeto) {
+  if (!objetosConfirmados || objetosConfirmados.length === 0) {
     const visiveis = catalogo?.filter(item => item.nome.toLocaleLowerCase().includes(busca.trim().toLocaleLowerCase()));
+    const buttonLabel = selecionados.length === 0
+      ? 'Selecione ao menos 1 objeto'
+      : selecionados.length === 1
+        ? 'Analisar (1 objeto)'
+        : `Analisar (${selecionados.length} objetos)`;
     return (
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-        <Text style={styles.tituloAlerta}>Qual objeto você quer contar?</Text>
-        {falhaCatalogo ? <Text style={styles.error}>{falhaCatalogo}</Text> :
-          !catalogo ? <ActivityIndicator accessibilityLabel="Carregando ativos" /> :
-          <>
-            <TextInput accessibilityLabel="Buscar objeto" placeholder="Buscar objeto" value={busca}
-              onChangeText={setBusca} style={styles.muted} />
-            {!visiveis?.length && <Text style={styles.muted}>
-              {catalogo.length ? 'Nenhum objeto corresponde à busca.' : 'A empresa ainda não tem ativos vinculados à IA.'}
-            </Text>}
-            {visiveis?.map((item, index) => (
-              <TouchableOpacity key={`${item.codigo}-${index}`} accessibilityRole="button"
-                onPress={() => setObjeto(item)} style={styles.cardAlerta}>
-                <Text style={styles.tituloAlerta}>{item.nome}</Text>
-              </TouchableOpacity>
-            ))}
-          </>}
-      </ScrollView>
+      <View style={styles.containerFlex}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.selectListContent}>
+          <Text style={styles.selectTitle}>Quais objetos você quer contar?</Text>
+          <Text style={styles.muted}>Selecione um ou mais objetos para exibir no resultado.</Text>
+          <AnalysisOptionsBar variant="light" />
+          {falhaCatalogo ? <Text style={styles.error}>{falhaCatalogo}</Text> :
+            !catalogo ? <ActivityIndicator accessibilityLabel="Carregando ativos" /> :
+            <>
+              <TextInput
+                accessibilityLabel="Buscar objeto"
+                placeholder="Buscar objeto"
+                placeholderTextColor={theme.colors.muted}
+                value={busca}
+                onChangeText={setBusca}
+                style={styles.searchInput}
+              />
+              {selecionados.length > 0 && (
+                <View style={styles.selectionSummary}>
+                  <Text style={styles.selectionSummaryText} numberOfLines={2}>
+                    {selecionados.length} selecionado(s): {selecionados.map(o => o.nome).join(', ')}
+                  </Text>
+                  <TouchableOpacity accessibilityRole="button" onPress={() => setSelecionados([])}>
+                    <Text style={styles.clearLink}>Limpar</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              {!visiveis?.length && <Text style={styles.muted}>
+                {catalogo.length ? 'Nenhum objeto corresponde à busca.' : 'A empresa ainda não tem ativos vinculados à IA.'}
+              </Text>}
+              {visiveis?.map((item, index) => {
+                const checked = selecionados.some(o => o.codigo === item.codigo);
+                return (
+                  <TouchableOpacity
+                    key={`${item.codigo}-${index}`}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{checked}}
+                    onPress={() => alternarObjeto(item)}
+                    style={[styles.selectRow, checked && styles.selectRowActive]}>
+                    <Text style={[styles.selectRowText, checked && styles.selectRowTextActive]}>{item.nome}</Text>
+                    <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
+                      {checked && <Text style={styles.checkboxMark}>✓</Text>}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </>}
+        </ScrollView>
+        {!!catalogo?.length && (
+          <View style={styles.selectFooter}>
+            <PrimaryButton
+              label={buttonLabel}
+              onPress={() => setObjetosConfirmados([...selecionados])}
+              disabled={selecionados.length === 0}
+            />
+          </View>
+        )}
+      </View>
     );
   }
+
+  const nomesSelecionados = objetosConfirmados.map(item => item.nome).join(', ');
+  const possuiYolo = objetosConfirmados.some(item => item.modelo !== 'efficientdet_lite2');
 
   if (state.status === 'processing') {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color={theme.colors.primary} />
-        <Text style={styles.muted}>Preparando a análise de {objeto.nome}…</Text>
+        <Text style={styles.muted}>Preparando a análise de {nomesSelecionados}…</Text>
       </View>
     );
   }
@@ -172,7 +229,7 @@ export function ResultScreen({ route, navigation }: Props) {
     return (
       <View style={styles.center}>
         <Text style={styles.error}>{state.message}</Text>
-        <PrimaryButton label="Escolher outro objeto" onPress={() => setObjeto(null)} />
+        <PrimaryButton label="Escolher outros objetos" onPress={() => setObjetosConfirmados(null)} />
         <PrimaryButton label="Voltar" onPress={() => navigation.goBack()} />
       </View>
     );
@@ -197,7 +254,7 @@ export function ResultScreen({ route, navigation }: Props) {
         {tarefa && <Text style={styles.muted}>{tarefa.etapa} · {tarefa.titulo}</Text>}
 
         <Text style={styles.muted}>
-          {objeto.nome}{objeto.modelo === 'yolo' ? ` · ${MODEL_LABELS[resultado.modelKey ?? devOptions.modelKey]} · Densidade ${DENSITY_LABELS[density].toLowerCase()}` : ''}
+          {nomesSelecionados}{possuiYolo ? ` · ${MODEL_LABELS[resultado.modelKey ?? devOptions.modelKey]} · Densidade ${DENSITY_LABELS[density].toLowerCase()}` : ''}
         </Text>
         <View style={styles.imageWrapper}>
           <DetectionPreview
@@ -353,5 +410,68 @@ const styles = StyleSheet.create({
   },
   inputInvalido: {
     borderColor: theme.colors.danger,
+  },
+  selectListContent: { padding: theme.spacing.md, gap: theme.spacing.sm, paddingBottom: 24 },
+  selectTitle: { fontSize: 18, fontWeight: '700', color: theme.colors.text },
+  searchInput: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: theme.colors.text,
+    fontSize: 14,
+  },
+  selectionSummary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: theme.radius.sm,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  selectionSummaryText: { flex: 1, fontSize: 13, fontWeight: '600', color: '#1E3A8A' },
+  clearLink: { fontSize: 13, fontWeight: '700', color: '#2563EB' },
+  selectRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: theme.colors.surface,
+    padding: theme.spacing.md,
+    borderRadius: theme.radius.md,
+    borderWidth: 1.5,
+    borderColor: theme.colors.border,
+  },
+  selectRowActive: {
+    borderColor: theme.colors.primary,
+    backgroundColor: '#EFF6FF',
+  },
+  selectRowText: { fontSize: 15, fontWeight: '700', color: theme.colors.text },
+  selectRowTextActive: { color: '#1D4ED8' },
+  checkbox: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: '#94A3B8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  checkboxChecked: {
+    borderColor: theme.colors.primary,
+    backgroundColor: theme.colors.primary,
+  },
+  checkboxMark: { color: '#FFFFFF', fontSize: 14, fontWeight: '800' },
+  selectFooter: {
+    padding: theme.spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
   },
 });

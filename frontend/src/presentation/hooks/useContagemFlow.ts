@@ -27,7 +27,12 @@ type State =
   | {status: 'done'; resultado: ResultadoContagem}
   | {status: 'error'; message: string};
 
-export function useContagemFlow(imageUri: string, cameraPitch: number | null | undefined, objeto: AnalysisObject | null, escopo: string) {
+export function useContagemFlow(
+  imageUri: string,
+  cameraPitch: number | null | undefined,
+  objetos: readonly AnalysisObject[] | null,
+  escopo: string,
+) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
@@ -35,6 +40,7 @@ export function useContagemFlow(imageUri: string, cameraPitch: number | null | u
   const [detections, setDetections] = useState<Detection[]>([]);
   const [runNonce, setRunNonce] = useState(0);
   const [runOptions, setRunOptions] = useState<DevAnalysisOptions>(() => getDevAnalysisOptions());
+  const objetosKey = objetos?.map(o => o.codigo).join('|') ?? '';
 
   useEffect(() => {
     if (escopo === 'livre') {
@@ -65,12 +71,13 @@ export function useContagemFlow(imageUri: string, cameraPitch: number | null | u
   }, [escopo]);
 
   useEffect(() => {
-    if (!objeto) return;
+    if (!objetos || objetos.length === 0) return;
     let cancelled = false;
     setState({status: 'processing'});
     setDetections([]);
+    const activeOptions = runNonce > 0 ? runOptions : getDevAnalysisOptions();
     container.contarObjetos
-      .execute(imageUri, cameraPitch, runOptions, objeto)
+      .execute(imageUri, cameraPitch, activeOptions, objetos)
       .then(resultado => {
         if (cancelled) {
           return;
@@ -82,7 +89,8 @@ export function useContagemFlow(imageUri: string, cameraPitch: number | null | u
     return () => {
       cancelled = true;
     };
-  }, [imageUri, cameraPitch, runNonce, runOptions, objeto]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imageUri, cameraPitch, runNonce, runOptions, objetosKey]);
 
   const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
     setJustificativa('');

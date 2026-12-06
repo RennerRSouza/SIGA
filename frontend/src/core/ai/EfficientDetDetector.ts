@@ -82,7 +82,8 @@ export function decodeEfficientDet(scores: Float32Array, boxes: Float32Array, ob
 export class EfficientDetDetector {
   private loading?: Promise<TensorflowModel>;
 
-  async detect(uri: string, object: AnalysisObject): Promise<Detection[]> {
+  async detectMany(uri: string, objects: readonly AnalysisObject[]): Promise<Detection[]> {
+    if (objects.length === 0) return [];
     this.loading ??= installModel()
       .then(path => loadTensorflowModel({url: `file://${path}`}, []))
       .catch(error => {
@@ -96,10 +97,24 @@ export class EfficientDetDetector {
     const scores = outputs.find(output => output.length === ANCHORS * CLASSES);
     const boxes = outputs.find(output => output.length === ANCHORS * 4);
     if (!scores || !boxes) throw new Error('O modelo instalado não é compatível com esta versão do SIGA.');
-    return remapTileDetectionsToFullImage(
-      decodeEfficientDet(scores, boxes, object),
-      {index: -1, row: -1, col: -1, x: 0, y: 0, width: meta.resizedW, height: meta.resizedH},
-      meta, meta.resizedW, meta.resizedH, SIZE,
-    );
+    const combined: Detection[] = [];
+    const tile = {index: -1, row: -1, col: -1, x: 0, y: 0, width: meta.resizedW, height: meta.resizedH};
+    for (const object of objects) {
+      combined.push(
+        ...remapTileDetectionsToFullImage(
+          decodeEfficientDet(scores, boxes, object),
+          tile,
+          meta,
+          meta.resizedW,
+          meta.resizedH,
+          SIZE,
+        ),
+      );
+    }
+    return combined;
+  }
+
+  async detect(uri: string, object: AnalysisObject): Promise<Detection[]> {
+    return this.detectMany(uri, [object]);
   }
 }

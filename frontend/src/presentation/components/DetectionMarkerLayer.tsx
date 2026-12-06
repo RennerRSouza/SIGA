@@ -11,7 +11,13 @@ const COLORS: Record<string, string> = {
   Gradil: '#FF9500',
   manual: '#AF52DE',
 };
-export const markerColor = (label: string) => COLORS[label] || '#FFD700';
+const EFFICIENTDET_PALETTE = ['#FFD700', '#38BDF8', '#F472B6', '#A78BFA', '#2DD4BF', '#FB7185', '#FACC15', '#4ADE80'];
+export const markerColor = (label: string) => {
+  if (COLORS[label]) return COLORS[label];
+  let hash = 0;
+  for (let i = 0; i < label.length; i++) hash = (hash * 31 + label.charCodeAt(i)) >>> 0;
+  return EFFICIENTDET_PALETTE[hash % EFFICIENTDET_PALETTE.length];
+};
 
 export function DetectionMarkerLayer({
   detections,

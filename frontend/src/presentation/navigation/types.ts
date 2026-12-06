@@ -3,7 +3,7 @@ import type {ContextoTarefa} from '../../domain/entities/Contagem';
 export type RootStackParamList = {
   Home: undefined;
   Tarefas: undefined;
-  Camera: {tarefa: ContextoTarefa} | undefined;
+  Camera: {tarefa?: ContextoTarefa; initialImageUri?: string} | undefined;
   Resultado: {
     imageUri: string;
     tarefa?: ContextoTarefa;
