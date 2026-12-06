@@ -22,6 +22,11 @@ export interface ScrewScanResult {
   contrast: number;
 }
 
+export interface ScrewScanOptions {
+  excludePoints?: Array<{ x: number; y: number; radius: number }>;
+  maxMatchRatio?: number;
+}
+
 function rgbToSatVal(r: number, g: number, b: number): { s: number; v: number } {
   const max = r > g ? (r > b ? r : b) : g > b ? g : b;
   const min = r < g ? (r < b ? r : b) : g < b ? g : b;
@@ -126,6 +131,7 @@ export function scanForScrewInRoi(
   halfW: number,
   halfH: number,
   signature: ScrewSignature,
+  options?: ScrewScanOptions,
 ): ScrewScanResult {
   const empty: ScrewScanResult = {
     found: false,
@@ -155,17 +161,21 @@ export function scanForScrewInRoi(
   const vs = new Float32Array(n);
   const matchScores = new Float32Array(n);
   const allVs: number[] = [];
+  const excludePoints = options?.excludePoints ?? [];
 
   const cxPx = centerX * image.width;
   const cyPx = centerY * image.height;
   const maxDist = Math.max(1, Math.hypot(roiW * 0.5, roiH * 0.5));
 
   let pixelCount = 0;
+  let unmaskedPixels = 0;
 
   for (let py = y1; py <= y2; py++) {
     const ry = py - y1;
+    const normY = (py + 0.5) / image.height;
     for (let px = x1; px <= x2; px++) {
       const rx = px - x1;
+      const normX = (px + 0.5) / image.width;
       const imgIdx = (py * image.width + px) * 4;
       const { s, v } = rgbToSatVal(
         image.data[imgIdx],
@@ -174,6 +184,15 @@ export function scanForScrewInRoi(
       );
       const localIdx = ry * roiW + rx;
       vs[localIdx] = v;
+
+      if (
+        excludePoints.length > 0 &&
+        excludePoints.some(ep => Math.hypot(normX - ep.x, normY - ep.y) <= ep.radius)
+      ) {
+        continue;
+      }
+
+      unmaskedPixels++;
       allVs.push(v);
 
       if (v >= signature.minV && s <= signature.maxS) {
@@ -187,12 +206,26 @@ export function scanForScrewInRoi(
     }
   }
 
+  if (unmaskedPixels < 3) {
+    return empty;
+  }
+
   allVs.sort((a, b) => a - b);
   const p15V = percentile(allVs, 0.15);
   const p95V = percentile(allVs, 0.95);
   const contrast = p95V - p15V;
 
   if (pixelCount < 3 || contrast < signature.minContrast) {
+    return {
+      ...empty,
+      pixelCount,
+      contrast,
+    };
+  }
+
+  // Rejeita superfícies extensas e claras (ex: tábua de mesa iluminada pelo sol sem parafuso pontual)
+  const maxMatchRatio = options?.maxMatchRatio ?? 0.68;
+  if (pixelCount / unmaskedPixels > maxMatchRatio) {
     return {
       ...empty,
       pixelCount,
@@ -244,6 +277,27 @@ export function scanForScrewInRoi(
 
   // Centróide ponderado ao redor do pico encontrado
   const clusterRadius = Math.max(2, Math.round(Math.min(roiW, roiH) * 0.25));
+  const ringVs: number[] = [];
+  const outerRingRadius = clusterRadius + 3;
+  for (let ry = Math.max(0, bestRy - outerRingRadius); ry <= Math.min(roiH - 1, bestRy + outerRingRadius); ry++) {
+    for (let rx = Math.max(0, bestRx - outerRingRadius); rx <= Math.min(roiW - 1, bestRx + outerRingRadius); rx++) {
+      const dist = Math.max(Math.abs(rx - bestRx), Math.abs(ry - bestRy));
+      if (dist > clusterRadius) {
+        ringVs.push(vs[ry * roiW + rx]);
+      }
+    }
+  }
+  const peakV = vs[bestRy * roiW + bestRx];
+  if (
+    ringVs.length >= 6 &&
+    peakV - median(ringVs) < Math.max(12, signature.minContrast * 0.7)
+  ) {
+    return {
+      ...empty,
+      pixelCount,
+      contrast,
+    };
+  }
   let sumW = 0;
   let sumX = 0;
   let sumY = 0;

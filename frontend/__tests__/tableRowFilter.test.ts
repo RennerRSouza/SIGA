@@ -23,6 +23,48 @@ const makeDet = (
 });
 
 describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
+  it.each([
+    ['compatível', 1, true],
+    ['com espaçamento diferente', 2, false],
+  ] as const)(
+    'só aceita lacuna sem parafuso quando a pilha de referência é %s',
+    (_reference, refStride, shouldInfer) => {
+      const ys = Array.from({length: 13}, (_, index) => 0.22 + index * 0.05);
+      const detections = ys.flatMap((y, index) => [
+        ...(index !== 6 ? [makeDet(0.10, y), makeDet(0.30, y)] : []),
+        ...(index % refStride === 0 ? [makeDet(0.37, y + 0.017), makeDet(0.57, y + 0.017)] : []),
+      ]);
+      const width = 192;
+      const data = new Uint8Array(width * width * 4);
+      for (const {box} of detections) {
+        const cx = Math.round((box.x + box.width / 2) * width);
+        const cy = Math.round((box.y + box.height / 2) * width);
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            data.set([220, 222, 225, 255], ((cy + dy) * width + cx + dx) * 4);
+          }
+        }
+      }
+
+      for (const imageRgba of [{data, width, height: width}, undefined]) {
+        const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(detections, {
+          cameraPitch: 0,
+          imageRgba,
+          enableScrewVerification: true,
+        });
+        const target = diagnostics.pairs.find(pair => pair.slots.some(slot => slot.centerX < 0.3));
+        expect(target?.slots.filter(slot => slot.source === 'ai_detected')).toHaveLength(12);
+        const hidden = target?.slots.find(slot => Math.abs(slot.cy - ys[6]) < 0.01);
+        if (shouldInfer) {
+          expect(hidden).toMatchObject({source: 'assumed_no_ai', geometrySupported: true});
+          expect(hidden?.screwVerified).toBeUndefined();
+        } else {
+          expect(hidden).toBeUndefined();
+        }
+      }
+    },
+  );
+
   it('centraliza o número entre as juntas locais quando as duas bordas desviam juntas', () => {
     const ys = [0.82, 0.76, 0.70, 0.64, 0.58, 0.52, 0.46, 0.40, 0.34];
     const dets = ys.flatMap(y => {
@@ -119,6 +161,36 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     expect(mesasJuntas).toHaveLength(8);
     expect(mesasPretas).toHaveLength(4);
   });
+
+  it.each([false, true])(
+    'preserva a borda independente quando quatro trilhos concorrem pelo mesmo trecho (com extensão: %s)',
+    hasUncoveredTip => {
+      const frame = {uL: {x: 0, y: -1}, uT: {x: 1, y: 0}};
+      const ys = Array.from({length: 12}, (_, index) => 0.22 + index * 0.04);
+      const dets = ys.flatMap(y => [
+        makeDet(0.10, y + 0.012),
+        makeDet(0.28, y),
+        makeDet(0.36, y),
+        makeDet(0.45, y + 0.016),
+      ]);
+      if (hasUncoveredTip) {
+        dets.push(makeDet(0.45, 0.73));
+      }
+      const rows = identificarFilasTableJoint(dets, frame, 0, DEFAULT_ROW_FILTER_CONFIG);
+      const {pairs, unpaired, covered} = parearFilasDeMesas(
+        rows, [], frame, 0, DEFAULT_ROW_FILTER_CONFIG,
+      );
+      const rowIds = pairs.map(pair => pair.map(row => row.id));
+      if (hasUncoveredTip) {
+        expect(covered).toHaveLength(0);
+        expect(rowIds).toEqual([[0, 1], [2, 3]]);
+      } else {
+        expect(rowIds).toEqual([[1, 2]]);
+        expect(covered.map(({row}) => row.id)).toEqual([3]);
+        expect(unpaired.map(row => row.id)).toEqual([0]);
+      }
+    },
+  );
 
   it('detecta e pareia filas orientadas horizontalmente (ou inclinadas) reduzindo distância rumo ao topo', () => {
     const pitch = 75;
@@ -750,5 +822,225 @@ describe('tableRowFilter (filas, profundidade 3D e pareamento)', () => {
     const topDet = detections[detections.length - 1];
     const topCenterX = topDet.box.x + topDet.box.width / 2;
     expect(Math.abs(topCenterX - 0.545)).toBeLessThan(0.012);
+  });
+
+  it('estima orientação dominante diagonal sem colapsar para 0 grau quando t é negativo (~170 deg)', () => {
+    const dets: Detection[] = [];
+    // Inclinação de 171 deg (uL ≈ (-0.9877, 0.1564), uT ≈ (-0.1564, -0.9877)), gerando projeções t negativas
+    const rad = (171 * Math.PI) / 180;
+    const uLx = Math.cos(rad);
+    const uLy = Math.sin(rad);
+    const uTx = -uLy;
+    const uTy = uLx;
+
+    const pairOffsets = [-0.46, -0.41, -0.37, -0.32, -0.28, -0.23];
+    for (let s = 0; s < 16; s++) {
+      const l = -0.20 - s * 0.025;
+      for (const t of pairOffsets) {
+        dets.push(makeDet(l * uLx + t * uTx, l * uLy + t * uTy, 'table_joint', 0.90));
+      }
+    }
+
+    const frame = estimarOrientacaoDominante(dets.map(d => ({
+      x: d.box.x + d.box.width / 2,
+      y: d.box.y + d.box.height / 2,
+    })));
+    // Não pode colapsar para horizontal estrito (0 deg); componente sin precisa seguir inclinação diagonal (~0.156)
+    expect(Math.abs(frame.uL.y)).toBeGreaterThan(0.08);
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets);
+    expect(diagnostics.pairs).toHaveLength(3);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+  });
+
+  it('mantém trilhos diagonais em ~225 deg no modo 3D em perspectiva sem formar pares estreitos entre pilhas', () => {
+    const dets: Detection[] = [];
+    // Eixo diagonal ~225 deg (|uL.y| ≈ 0.707 >= 0.45): duas pilhas com vão interno largo e vão entre-pilhas estreito (0.036)
+    const rad = (225 * Math.PI) / 180;
+    const uLx = Math.cos(rad);
+    const uLy = Math.sin(rad);
+    const uTx = -uLy;
+    const uTy = uLx;
+    const railTs = [-0.04, 0.08, 0.116, 0.236];
+
+    for (let s = 0; s < 14; s++) {
+      const l = -0.50 - s * 0.028;
+      for (const t of railTs) {
+        const x = 0.20 + l * uLx + t * uTx;
+        const y = 0.18 + l * uLy + t * uTy;
+        if (x > 0.03 && x < 0.97 && y > 0.03 && y < 0.97) {
+          dets.push(makeDet(x, y, 'table_joint', 0.90));
+        }
+      }
+    }
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets);
+    expect(Math.abs(diagnostics.frame.uL.y)).toBeGreaterThanOrEqual(0.45);
+    expect(diagnostics.pairs).toHaveLength(2);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    for (const pair of diagnostics.pairs) {
+      expect(pair.normWidth).toBeGreaterThanOrEqual(DEFAULT_ROW_FILTER_CONFIG.minPairWidthBase);
+    }
+  });
+
+  it('reatribui detecção deslocada para o trilho mais próximo no refinamento EM em vez de roubar do vizinho', () => {
+    const dets: Detection[] = [];
+    // Par esquerdo (x=0.22 e x=0.33→0.37) e par direito (x=0.415 e x=0.55)
+    // No topo (y=0.38), o trilho R1 (x=0.33→0.37) termina em 0.37 enquanto R2 segue reto em x=0.415.
+    const ys = [0.76, 0.73, 0.70, 0.67, 0.64, 0.61, 0.58, 0.55, 0.52, 0.49, 0.46, 0.43, 0.40];
+    for (let i = 0; i < ys.length; i++) {
+      const y = ys[i];
+      const r1x = 0.33 + i * 0.003; // vai até ~0.366
+      dets.push(makeDet(0.22, y, 'table_joint', 0.92));
+      dets.push(makeDet(r1x, y, 'table_joint', 0.92));
+      dets.push(makeDet(0.415, y, 'table_joint', 0.92));
+      dets.push(makeDet(0.55, y, 'table_joint', 0.92));
+    }
+    // Junta adicional no topo pertencente ao trilho x=0.415 (ligeiramente deslocada para 0.404):
+    // está muito mais perto da reta de x=0.415 (0.011) do que da reta de R1 (~0.038).
+    dets.push(makeDet(0.404, 0.37, 'table_joint', 0.90));
+    dets.push(makeDet(0.55, 0.37, 'table_joint', 0.90));
+
+    const frame = {uL: {x: 0, y: -1}, uT: {x: 1, y: 0}};
+    const rows = identificarFilasTableJoint(dets, frame, 75, DEFAULT_ROW_FILTER_CONFIG);
+    expect(rows).toHaveLength(4);
+    const rightInnerRow = rows[2];
+    const stolenIntoR1 = rows[1].joints.some(j => Math.abs(j.cx - 0.404) < 0.004 && Math.abs(j.cy - 0.37) < 0.004);
+    const keptInR2 = rightInnerRow.joints.some(j => Math.abs(j.cx - 0.404) < 0.004 && Math.abs(j.cy - 0.37) < 0.004);
+    expect(stolenIntoR1).toBe(false);
+    expect(keptInR2).toBe(true);
+  });
+
+  it('poda ponta outlier distante em uma extremidade antes do pareamento sem quebrar lacunas internas reais', () => {
+    const dets: Detection[] = [];
+    // 10 mesas reais em y=[0.80..0.53] (passo 0.03), com lacuna interna em y=0.68 no trilho direito
+    const ys = [0.80, 0.77, 0.74, 0.71, 0.68, 0.65, 0.62, 0.59, 0.56, 0.53];
+    for (const y of ys) {
+      dets.push(makeDet(0.40, y, 'table_joint', 0.92));
+      if (Math.abs(y - 0.68) > 0.005) {
+        dets.push(makeDet(0.49, y, 'table_joint', 0.92));
+      }
+    }
+    // Ponta falsa distante no chão/banco na extremidade superior direita (y=0.33, gap = 0.20 >> 4.2 * step)
+    dets.push(makeDet(0.49, 0.33, 'table_joint', 0.50));
+
+    const {detections, diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets, {cameraPitch: 75});
+    expect(diagnostics.pairs).toHaveLength(1);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    // A ponta distante em y=0.33 deve ser podada sem impedir o pareamento das 10 mesas (incluindo lacuna interna em 0.68)
+    expect(detections.some(d => d.box.y < 0.38)).toBe(false);
+    expect(detections).toHaveLength(10);
+  });
+
+  it('suprime objetos diretos isolados de baixa confiança (<0.40) em cena dominante de juntas, mas preserva pilhas reais >=3', () => {
+    const baseJoints: Detection[] = [];
+    for (let i = 0; i < 12; i++) {
+      const y = 0.82 - i * 0.032;
+      baseJoints.push(makeDet(0.35, y, 'table_joint', 0.92));
+      baseJoints.push(makeDet(0.44, y, 'table_joint', 0.92));
+    }
+
+    // Caso A: 2 FPs isolados de gradil marcados como Black-Fold-Table com score < 0.40 -> suprimidos
+    const withIsolatedFps: Detection[] = [
+      ...baseJoints,
+      makeDet(0.76, 0.10, 'Black-Fold-Table', 0.35, 0.06),
+      makeDet(0.84, 0.14, 'Black-Fold-Table', 0.28, 0.06),
+    ];
+    const resSuppressed = filtrarEParearDeteccoesComDiagnostico(withIsolatedFps, {cameraPitch: 75});
+    expect(resSuppressed.diagnostics.counts.directObjects).toBe(0);
+
+    // Caso B: pilha real de 3 Black-Fold-Table -> preservada mesmo com confiança moderada
+    const withRealStack: Detection[] = [
+      ...baseJoints,
+      makeDet(0.76, 0.30, 'Black-Fold-Table', 0.36, 0.06),
+      makeDet(0.80, 0.38, 'Black-Fold-Table', 0.36, 0.06),
+      makeDet(0.84, 0.46, 'Black-Fold-Table', 0.36, 0.06),
+    ];
+    const resPreserved = filtrarEParearDeteccoesComDiagnostico(withRealStack, {cameraPitch: 75});
+    expect(resPreserved.diagnostics.counts.directObjects).toBe(3);
+  });
+
+  it('poda falso positivo isolado na ponta em vão vazio (ex: banco lateral), mas preserva ponta real com parafuso ponte', () => {
+    const w = 240;
+    const h = 240;
+    const paintScrew = (buf: Uint8Array, cxN: number, cyN: number) => {
+      const cx = Math.round(cxN * w);
+      const cy = Math.round(cyN * h);
+      for (let py = cy - 2; py <= cy + 2; py++) {
+        for (let px = cx - 2; px <= cx + 2; px++) {
+          if (px >= 0 && py >= 0 && px < w && py < h) {
+            const idx = (py * w + px) * 4;
+            buf[idx] = 225;
+            buf[idx + 1] = 228;
+            buf[idx + 2] = 232;
+          }
+        }
+      }
+    };
+    const makeCanvas = () => {
+      const buf = new Uint8Array(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        buf[i * 4] = 75;
+        buf[i * 4 + 1] = 50;
+        buf[i * 4 + 2] = 35;
+        buf[i * 4 + 3] = 255;
+      }
+      return buf;
+    };
+
+    // Pilha horizontal de 12 mesas em x=[0.20..0.53] (passo 0.03), y_R0=0.40, y_R1=0.48
+    const xs = [0.20, 0.23, 0.26, 0.29, 0.32, 0.35, 0.38, 0.41, 0.44, 0.47, 0.50, 0.53];
+    const baseDets: Detection[] = [];
+    const dataEmpty = makeCanvas();
+    const dataBridge = makeCanvas();
+    for (const x of xs) {
+      baseDets.push(makeDet(x, 0.40, 'table_joint', 0.90));
+      baseDets.push(makeDet(x, 0.48, 'table_joint', 0.90));
+      paintScrew(dataEmpty, x, 0.40);
+      paintScrew(dataBridge, x, 0.40);
+    }
+    // Ponta distante à direita (x=0.61, gap = 0.08 ≈ 2.67x passo) com baixa confiança (0.45) e sem parceiro em R1
+    const detsWithTip = [...baseDets, makeDet(0.61, 0.40, 'table_joint', 0.45)];
+    paintScrew(dataEmpty, 0.61, 0.40);
+    paintScrew(dataBridge, 0.61, 0.40);
+    // No canvas com parafuso ponte, há parafuso cinza-brilhante no meio da ponte (0.57, 0.40)
+    paintScrew(dataBridge, 0.57, 0.40);
+
+    const emptyRes = filtrarEParearDeteccoesComDiagnostico(detsWithTip, {
+      imageRgba: {data: dataEmpty, width: w, height: h},
+      enableScrewVerification: true,
+    });
+    expect(emptyRes.detections).toHaveLength(xs.length);
+
+    const bridgedRes = filtrarEParearDeteccoesComDiagnostico(detsWithTip, {
+      imageRgba: {data: dataBridge, width: w, height: h},
+      enableScrewVerification: true,
+    });
+    expect(bridgedRes.detections.length).toBeGreaterThanOrEqual(xs.length + 1);
+  });
+
+  it('agrupa pilhas horizontais densas por melhor par aglomerativo sem roubar fragmento da pilha vizinha', () => {
+    const dets: Detection[] = [];
+    // Três pilhas horizontais paralelas (6 trilhos próximos entre si, >20 juntas)
+    // A segunda fila (y ≈ 0.34) sofre um desvio/gap central que cria um fragmento curto na metade direita;
+    // a fusão aglomerativa deve reuni-lo ao próprio trilho (0.340), nunca ao trilho vizinho (0.312).
+    const railsY = [0.312, 0.340, 0.372, 0.402, 0.435, 0.470];
+    const xs = Array.from({length: 16}, (_, i) => 0.14 + i * 0.036);
+    for (let rIdx = 0; rIdx < railsY.length; rIdx++) {
+      const yBase = railsY[rIdx];
+      for (let i = 0; i < xs.length; i++) {
+        // Deixa um vão no meio de y=0.340 para simular fragmento colinear na direita
+        if (rIdx === 1 && (i === 7 || i === 8)) {
+          continue;
+        }
+        const yJit = rIdx === 1 && i > 8 ? yBase + 0.002 : yBase;
+        dets.push(makeDet(xs[i], yJit, 'table_joint', 0.90, 0.022));
+      }
+    }
+
+    const {diagnostics} = filtrarEParearDeteccoesComDiagnostico(dets);
+    expect(diagnostics.pairs).toHaveLength(3);
+    expect(diagnostics.unpairedRows).toHaveLength(0);
+    expect(diagnostics.cleanRows).toHaveLength(6);
   });
 });

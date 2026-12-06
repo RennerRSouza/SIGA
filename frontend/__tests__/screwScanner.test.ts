@@ -81,4 +81,23 @@ describe('screwScanner (parafuso cinza brilhante da table_joint)', () => {
     expect(res.found).toBe(false);
     expect(res.contrast).toBe(0);
   });
+
+  it('ignora parafuso vizinho mascarado por excludePoints e rejeita tábua larga sem pico compacto', () => {
+    // Tábua escura (70,45,30) com parafuso vizinho brilhante na borda (0.47, 0.50) e centro vazio (0.50, 0.50)
+    const img = makeRgbaCanvas(240, 240, 70, 45, 30);
+    paintDisc(img, 0.47, 0.50, 3, 225, 228, 230);
+    const sig = { minV: 145, maxS: 75, minContrast: 18, refPeakV: 215 };
+
+    // Sem máscara o scanner seria atraído para o parafuso vizinho; com excludePoints rejeita vazio
+    const masked = scanForScrewInRoi(img, 0.50, 0.50, 0.05, 0.05, sig, {
+      excludePoints: [{ x: 0.47, y: 0.50, radius: 0.025 }],
+    });
+    expect(masked.found).toBe(false);
+
+    // Superfície extensa uniformemente clara (ex: tábua larga ao sol cobrindo quase toda a ROI) também deve ser rejeitada
+    const sunlitBoard = makeRgbaCanvas(240, 240, 70, 45, 30);
+    paintDisc(sunlitBoard, 0.50, 0.50, 14, 222, 222, 218);
+    const broadRes = scanForScrewInRoi(sunlitBoard, 0.50, 0.50, 0.04, 0.04, sig);
+    expect(broadRes.found).toBe(false);
+  });
 });
