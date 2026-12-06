@@ -42,6 +42,7 @@ function mobileHeaders(cfg: AppServerConfig) {
 
 export interface SyncResult {
   sucesso: boolean;
+  recibo?: Contagem['recibo'];
   statusCode?: number;
   status?: string;
   mensagem?: string;
@@ -515,6 +516,8 @@ export class DjangoSyncDataSource {
           sucesso: true,
           statusCode: 201,
           status: responseJson.status,
+          recibo: responseJson.id === c.id && typeof responseJson.status === 'string'
+            ? {id: c.id, status: responseJson.status, timestamp: responseJson.timestamp} : undefined,
           mensagem: responseJson.message,
           regraOperacional: regraAtualizada ?? undefined,
         };

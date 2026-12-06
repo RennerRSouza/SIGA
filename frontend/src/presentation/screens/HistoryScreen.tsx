@@ -19,6 +19,7 @@ import {maxDivergence} from '../../core/utils/detectionEditorState';
 import {formatarDataHoraPtBr, formatarDataPtBr} from '../utils/dateFormat';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
 import {ArquivoLegado} from '../components/ArquivoLegado';
+import {parecerConhecido, permiteRevogar} from '../utils/parecer';
 import {useHistorico} from '../hooks/useHistorico';
 
 export function HistoryScreen() {
@@ -198,14 +199,17 @@ export function HistoryScreen() {
                 <Text style={styles.total}>{item.totalConfirmado}</Text>
                 <View style={[styles.badge, item.estadoEnvio === 'revogado' ? styles.badgeRevogado : item.sincronizado ? styles.badgeOk : styles.badgePendente]}>
                   <Text style={[styles.badgeText, item.estadoEnvio === 'revogado' ? styles.danger : item.sincronizado ? styles.badgeTextOk : styles.badgeTextPendente]}>
-                    {!empresa ? 'Neste aparelho' : item.estadoEnvio === 'revogado' ? 'Desincronizado' : item.sincronizado ? 'Sincronizado' : item.estadoEnvio === 'incerto' ? 'Envio a confirmar' : 'Pendente'}
+                    {!empresa ? 'Neste aparelho' : item.estadoEnvio === 'revogado' ? 'Desincronizado' : item.sincronizado ? 'Enviado' : item.estadoEnvio === 'incerto' ? 'Envio a confirmar' : 'Pendente'}
                   </Text>
                 </View>
               </View>
               <Text style={styles.muted}>
                 {formatarDataHoraPtBr(item.criadoEm)} • modelo {item.modeloVersao}
               </Text>
-              {(item.estadoEnvio !== 'revogado' && (item.estadoEnvio === 'pendente' || item.estadoEnvio === 'incerto' || item.sincronizado)) && (
+              {empresa && (item.sincronizado || item.estadoEnvio === 'revogado') && <Text style={styles.muted}>
+                Auditoria · {parecerConhecido(item)}
+              </Text>}
+              {(item.estadoEnvio === 'pendente' || (empresa && permiteRevogar(item))) && (
                 <TouchableOpacity accessibilityRole="button" disabled={sincronizando} onPress={() => alterarEnvio(item.id, item.estadoEnvio !== 'pendente')}>
                   <Text style={styles.danger}>{item.estadoEnvio === 'pendente' ? 'Excluir contagem' : 'Cancelar envio'}</Text>
                 </TouchableOpacity>

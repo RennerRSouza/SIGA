@@ -57,7 +57,8 @@ export class ContagemRepositoryImpl implements ContagemRepository {
       if (!await this.ds.iniciarEnvio(item.id, escopo)) return {sucesso: false, mensagem: 'O registro local não está mais pendente.'};
       const result = await this.api.sincronizarContagem(item, escopo);
       if (result.sucesso) {
-        if (result.status === 'REVOGADO') await this.ds.atualizarEnvio(item.id, 'revogado');
+        if (result.recibo) await this.ds.registrarRecibo(result.recibo);
+        else if (result.status === 'REVOGADO') await this.ds.atualizarEnvio(item.id, 'revogado');
         else await this.ds.marcarSincronizado(item.id);
       } else if (item.estadoEnvio !== 'incerto' && [400, 401, 403, 422].includes(result.statusCode ?? 0)) {
         await this.ds.atualizarEnvio(item.id, 'pendente');

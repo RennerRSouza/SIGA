@@ -10,7 +10,14 @@ export interface EvidenciaContagem {
   fotoResultadoUri?: string;
 }
 
+export interface ReciboInventario {
+  id: string;
+  status: string;
+  timestamp?: string;
+}
+
 export interface Contagem {
+  recibo?: ReciboInventario;
   estadoEnvio?: 'pendente' | 'incerto' | 'enviado' | 'revogado';
   evidencia?: EvidenciaContagem;
   id: string;

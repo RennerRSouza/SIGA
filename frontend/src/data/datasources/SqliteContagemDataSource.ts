@@ -49,6 +49,12 @@ export class SqliteContagemDataSource {
     return Array.isArray(res.rows) ? res.rows : res.rows?._array ?? [];
   }
 
+  async registrarRecibo(recibo: NonNullable<import('../../domain/entities/Contagem').Contagem['recibo']>): Promise<void> {
+    const revogado = recibo.status === 'REVOGADO';
+    await db.execute('UPDATE contagens SET recibo = ?, estado_envio = ?, sincronizado = ? WHERE id = ?',
+      [JSON.stringify(recibo), revogado ? 'revogado' : 'enviado', revogado ? 0 : 1, recibo.id]);
+  }
+
   async marcarSincronizado(id: string): Promise<void> {
     await this.atualizarEnvio(id, 'enviado');
   }

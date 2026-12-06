@@ -33,6 +33,7 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE contagens ADD COLUMN evidencia TEXT;`,
   `ALTER TABLE contagens ADD COLUMN estado_envio TEXT;`,
   `ALTER TABLE contagens ADD COLUMN escopo TEXT NOT NULL DEFAULT 'legado';`,
+  `ALTER TABLE contagens ADD COLUMN recibo TEXT;`,
 ];
 
 export const db = open({name: 'contador.db'});
