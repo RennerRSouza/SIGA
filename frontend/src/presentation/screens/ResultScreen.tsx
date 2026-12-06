@@ -13,7 +13,7 @@ import {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {captureRef, releaseCapture} from 'react-native-view-shot';
 import { useDevAnalysisOptions } from '../../core/ai/devLabConfig';
-import {ANALYSIS_OBJECTS, AnalysisObject, companyAnalysisObjects} from '../../core/ai/analysisCatalog';
+import {ANALYSIS_OBJECTS, AnalysisObject, companyAnalysisObjects, filtrarObjetos} from '../../core/ai/analysisCatalog';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
 import {
@@ -146,7 +146,7 @@ export function ResultScreen({ route, navigation }: Props) {
   };
 
   if (!objetosConfirmados || objetosConfirmados.length === 0) {
-    const visiveis = catalogo?.filter(item => item.nome.toLocaleLowerCase().includes(busca.trim().toLocaleLowerCase()));
+    const visiveis = catalogo && filtrarObjetos(catalogo, busca);
     const buttonLabel = selecionados.length === 0
       ? 'Selecione ao menos 1 objeto'
       : selecionados.length === 1
@@ -163,7 +163,7 @@ export function ResultScreen({ route, navigation }: Props) {
             <>
               <TextInput
                 accessibilityLabel="Buscar objeto"
-                placeholder="Buscar objeto"
+                placeholder="Buscar por nome ou código"
                 placeholderTextColor={theme.colors.muted}
                 value={busca}
                 onChangeText={setBusca}

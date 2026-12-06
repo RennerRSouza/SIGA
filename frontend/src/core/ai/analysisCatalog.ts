@@ -15,6 +15,12 @@ export const ANALYSIS_OBJECTS: AnalysisObject[] = [
   ...efficientDetClasses,
 ];
 
+export function filtrarObjetos(catalogo: AnalysisObject[], busca: string): AnalysisObject[] {
+  const termo = busca.trim().toLowerCase();
+  return catalogo.filter(({nome, codigo}) =>
+    nome.toLowerCase().includes(termo) || codigo.toLowerCase().includes(termo));
+}
+
 export function findAnalysisObject(code: string): AnalysisObject | undefined {
   const normalized = code.toLowerCase().replace(/-/g, '_');
   return ANALYSIS_OBJECTS.find(item => item.codigo === (normalized === 'table_joint' ? 'mesa_bistro' : normalized));

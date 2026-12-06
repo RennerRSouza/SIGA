@@ -1,4 +1,4 @@
-import {ANALYSIS_OBJECTS, companyAnalysisObjects, findAnalysisObject} from '../src/core/ai/analysisCatalog';
+import {ANALYSIS_OBJECTS, companyAnalysisObjects, filtrarObjetos, findAnalysisObject} from '../src/core/ai/analysisCatalog';
 import {decodeEfficientDet} from '../src/core/ai/EfficientDetDetector';
 import {AppConfigDataSource} from '../src/data/datasources/AppConfigDataSource';
 import {DjangoSyncDataSource} from '../src/data/datasources/DjangoSyncDataSource';
@@ -21,6 +21,14 @@ it('exposes only supported assets mapped in the company catalog', () => {
     {codigo_yolo: 'mesa_bistro', nome_classe: 'Bistrô da locadora'},
     {codigo_yolo: 'legacy', nome_classe: 'Classe sem mapeamento'},
   ])).toEqual([expect.objectContaining({codigo: 'mesa_bistro', nome: 'Bistrô da locadora'})]);
+});
+
+it('busca por nome ou código dentro do catálogo da sessão', () => {
+  const lista = companyAnalysisObjects([{codigo_yolo: 'mesa_bistro', nome_classe: 'Mesa Alta'}]);
+  expect(filtrarObjetos(lista, 'SA_BI')).toEqual(lista);
+  expect(filtrarObjetos(lista, ' aLt ')).toEqual(lista);
+  expect(filtrarObjetos(lista, 'gradil')).toEqual([]);
+  expect(filtrarObjetos(lista, '')).toEqual(lista);
 });
 
 it('decodes the top bicycle anchor recorded from the supplied Float16 model', () => {
