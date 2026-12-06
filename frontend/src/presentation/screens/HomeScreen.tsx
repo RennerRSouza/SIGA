@@ -12,7 +12,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {useCameraPermission} from 'react-native-vision-camera';
 import Geolocation from '@react-native-community/geolocation';
 import {container} from '../../core/di/container';
 import {pickImage} from '../../core/gallery/pickImage';
@@ -31,7 +30,6 @@ import {RootStackParamList} from '../navigation/types';
 type Props = NativeStackScreenProps<RootStackParamList, 'Home'>;
 
 export function HomeScreen({navigation}: Props) {
-  const {hasPermission, requestPermission} = useCameraPermission();
   const {items: itemsHistorico, recarregar} = useHistorico();
   const contagensRecentes = itemsHistorico.slice(0, 3);
   const [configVisible, setConfigVisible] = useState(false);
@@ -68,10 +66,6 @@ export function HomeScreen({navigation}: Props) {
   useEffect(() => {
     async function solicitarPermissoesIniciais() {
       try {
-        if (!hasPermission) {
-          await requestPermission();
-        }
-
         if (Platform.OS === 'android') {
           const locationPermission = await PermissionsAndroid.check(
             PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
@@ -88,13 +82,13 @@ export function HomeScreen({navigation}: Props) {
     }
 
     solicitarPermissoesIniciais();
-  }, [hasPermission, requestPermission]);
+  }, []);
 
   const handleOpenGallery = async () => {
     try {
       const uri = await pickImage();
       if (uri) {
-        navigation.navigate('Resultado', {imageUri: uri});
+        navigation.navigate('Camera', {initialImageUri: uri});
       }
     } catch (error) {
       console.error('Erro ao abrir galeria:', error);
@@ -158,7 +152,7 @@ export function HomeScreen({navigation}: Props) {
             onPress={() => navigation.navigate('Camera')}>
             <Text style={styles.actionIcon}>📷</Text>
             <Text style={styles.actionTitle}>Câmera</Text>
-            <Text style={styles.actionDesc}>Contagem em tempo real</Text>
+            <Text style={styles.actionDesc}>Tirar foto com a câmera</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={styles.actionCard} activeOpacity={0.8} onPress={handleOpenGallery}>

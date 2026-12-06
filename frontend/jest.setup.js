@@ -5,16 +5,6 @@ jest.mock('react-native-view-shot', () => ({
   releaseCapture: jest.fn(),
 }));
 
-jest.mock('react-native-vision-camera', () => ({
-  Camera: () => null,
-  useCameraDevice: jest.fn(() => ({id: 'back'})),
-  useCameraPermission: jest.fn(() => ({
-    hasPermission: true,
-    requestPermission: jest.fn().mockResolvedValue(true),
-  })),
-  usePhotoOutput: jest.fn(() => ({})),
-}));
-
 jest.mock('react-native-fast-tflite', () => ({
   loadTensorflowModel: jest.fn().mockResolvedValue({
     runSync: jest.fn(() => []),
@@ -93,13 +83,6 @@ jest.mock('react-native-fs', () => ({
   unlink: jest.fn().mockResolvedValue(undefined),
   mkdir: jest.fn().mockResolvedValue(undefined),
   copyFile: jest.fn().mockResolvedValue(undefined),
-}));
-
-jest.mock('react-native-sensors', () => ({
-  accelerometer: {subscribe: jest.fn(() => ({unsubscribe: jest.fn()}))},
-  gyroscope: {subscribe: jest.fn(() => ({unsubscribe: jest.fn()}))},
-  setUpdateIntervalForType: jest.fn(),
-  SensorTypes: {accelerometer: 'accelerometer', gyroscope: 'gyroscope'},
 }));
 
 jest.mock('react-native-worklets', () => ({
