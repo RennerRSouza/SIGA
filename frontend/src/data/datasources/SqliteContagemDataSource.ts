@@ -1,7 +1,16 @@
 import {db} from '../../core/database/database';
 import {ContagemRow} from '../models/ContagemDto';
 
+export type ResumoLegado = Pick<ContagemRow, 'id' | 'criado_em' | 'total_confirmado' | 'sincronizado'>;
+
 export class SqliteContagemDataSource {
+  async listarResumosLegados(): Promise<ResumoLegado[]> {
+    const res = await db.execute(
+      "SELECT id, criado_em, total_confirmado, sincronizado FROM contagens WHERE escopo = 'legado' ORDER BY criado_em DESC",
+    );
+    return res.rows as unknown as ResumoLegado[];
+  }
+
   async insert(r: ContagemRow, escopo = 'legado'): Promise<void> {
     await db.execute(
       `INSERT OR REPLACE INTO contagens

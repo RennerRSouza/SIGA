@@ -119,6 +119,11 @@ export class ContagemRepositoryImpl implements ContagemRepository {
     return {enviados, falhas, ultimoErro};
   }
 
+  async listarLegadosLocais() {
+    if (await this.obterEscopo?.() !== 'livre') return [];
+    return this.ds.listarResumosLegados();
+  }
+
   async listar(): Promise<Contagem[]> {
     return (await this.ds.selectAll(await this.obterEscopo?.())).map(fromRow);
   }

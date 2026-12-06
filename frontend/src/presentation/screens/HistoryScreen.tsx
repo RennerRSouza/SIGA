@@ -18,6 +18,7 @@ import {theme} from '../../core/theme';
 import {maxDivergence} from '../../core/utils/detectionEditorState';
 import {formatarDataHoraPtBr, formatarDataPtBr} from '../utils/dateFormat';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
+import {ArquivoLegado} from '../components/ArquivoLegado';
 import {useHistorico} from '../hooks/useHistorico';
 
 export function HistoryScreen() {
@@ -26,7 +27,7 @@ export function HistoryScreen() {
   const [classe, setClasse] = useState('');
   const [status, setStatus] = useState('');
   const [data, setData] = useState('');
-  const [empresa, setEmpresa] = useState(false);
+  const [empresa, setEmpresa] = useState<boolean | null>(null);
   useFocusEffect(React.useCallback(() => {
     let ativo = true;
     container.configDs.carregarConfig().then(cfg => {
@@ -154,6 +155,7 @@ export function HistoryScreen() {
         contentContainerStyle={styles.list}
         ListHeaderComponent={
           <View style={styles.filters}>
+            {empresa === false && <ArquivoLegado />}
             <Text style={styles.muted}>Data da contagem</Text>
             <TextInput
               accessibilityLabel="Filtrar por data"
