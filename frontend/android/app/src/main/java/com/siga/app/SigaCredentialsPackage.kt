@@ -1,6 +1,7 @@
 package com.siga.app
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -19,10 +20,20 @@ import javax.crypto.spec.GCMParameterSpec
 
 class SigaCredentialsPackage : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
-    listOf(SigaCredentialsModule(context))
+    listOf(SigaCredentialsModule(context), SigaNetworkModule(context))
 
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> =
     emptyList()
+}
+
+private class SigaNetworkModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+  override fun getName() = "SigaNetwork"
+
+  @ReactMethod
+  fun hasActiveNetwork(promise: Promise) {
+    val manager = reactApplicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    promise.resolve(manager.activeNetwork != null)
+  }
 }
 
 private class SigaCredentialsModule(context: ReactApplicationContext) :

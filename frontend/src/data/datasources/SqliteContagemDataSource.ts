@@ -51,7 +51,7 @@ export class SqliteContagemDataSource {
 
   async registrarRecibo(recibo: NonNullable<import('../../domain/entities/Contagem').Contagem['recibo']>): Promise<void> {
     const revogado = recibo.status === 'REVOGADO';
-    await db.execute('UPDATE contagens SET recibo = ?, estado_envio = ?, sincronizado = ? WHERE id = ?',
+    await db.execute('UPDATE contagens SET falha_envio = NULL, recibo = ?, estado_envio = ?, sincronizado = ? WHERE id = ?',
       [JSON.stringify(recibo), revogado ? 'revogado' : 'enviado', revogado ? 0 : 1, recibo.id]);
   }
 
@@ -59,9 +59,9 @@ export class SqliteContagemDataSource {
     await this.atualizarEnvio(id, 'enviado');
   }
 
-  async atualizarEnvio(id: string, estado: NonNullable<ContagemRow['estado_envio']>): Promise<void> {
-    await db.execute('UPDATE contagens SET estado_envio = ?, sincronizado = ? WHERE id = ?',
-      [estado, estado === 'enviado' ? 1 : 0, id]);
+  async atualizarEnvio(id: string, estado: NonNullable<ContagemRow['estado_envio']>, falha: string | null = null): Promise<void> {
+    await db.execute('UPDATE contagens SET estado_envio = ?, sincronizado = ?, falha_envio = ? WHERE id = ?',
+      [estado, estado === 'enviado' ? 1 : 0, falha, id]);
   }
 
   async iniciarEnvio(id: string, escopo = 'legado'): Promise<boolean> {

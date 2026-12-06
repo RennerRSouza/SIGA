@@ -2,6 +2,7 @@ import {Contagem} from '../../domain/entities/Contagem';
 import {ContagemRepository, SyncPendentesResumo} from '../../domain/repositories/ContagemRepository';
 import {SqliteContagemDataSource} from '../datasources/SqliteContagemDataSource';
 import {DjangoSyncDataSource, SyncResult} from '../datasources/DjangoSyncDataSource';
+import {orientarFalha} from '../datasources/orientarFalha';
 import {fromRow, toRow} from '../models/ContagemDto';
 
 export class ContagemRepositoryImpl implements ContagemRepository {
@@ -60,8 +61,12 @@ export class ContagemRepositoryImpl implements ContagemRepository {
         if (result.recibo) await this.ds.registrarRecibo(result.recibo);
         else if (result.status === 'REVOGADO') await this.ds.atualizarEnvio(item.id, 'revogado');
         else await this.ds.marcarSincronizado(item.id);
-      } else if (item.estadoEnvio !== 'incerto' && [400, 401, 403, 422].includes(result.statusCode ?? 0)) {
-        await this.ds.atualizarEnvio(item.id, 'pendente');
+      } else {
+        const rejeitado = [400, 401, 403, 404, 409, 422].includes(result.statusCode ?? 0);
+        const pendente = item.estadoEnvio !== 'incerto' && (result.antesDoUpload || rejeitado);
+        const mensagem = orientarFalha(result);
+        await this.ds.atualizarEnvio(item.id, pendente ? 'pendente' : 'incerto', mensagem);
+        return {...result, mensagem};
       }
       return result;
     } finally {
@@ -87,6 +92,14 @@ export class ContagemRepositoryImpl implements ContagemRepository {
     } finally {
       this.emEnvio.delete(id);
     }
+  }
+
+  async reenviar(id: string): Promise<SyncResult> {
+    const escopo = await this.obterEscopo?.();
+    if (!this.api || !escopo || escopo === 'livre') throw new Error('Entre na conta de origem do lote.');
+    const linha = (await this.ds.selectPendentes(escopo)).find(row => row.id === id);
+    if (!linha) throw new Error('Este lote não está na fila da sessão atual.');
+    return this.enviar(fromRow(linha), escopo);
   }
 
   async sincronizarPendentes(): Promise<SyncPendentesResumo> {

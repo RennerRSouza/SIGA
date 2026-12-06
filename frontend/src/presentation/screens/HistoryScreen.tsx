@@ -81,6 +81,19 @@ export function HistoryScreen() {
     }
   };
 
+  const reenviar = async (id: string) => {
+    setSincronizando(true);
+    try {
+      const resultado = await container.repo.reenviar(id);
+      if (!resultado.sucesso) Alert.alert('Envio pendente', resultado.mensagem);
+    } catch (error) {
+      Alert.alert('Falha ao reenviar', String(error));
+    } finally {
+      await recarregar();
+      setSincronizando(false);
+    }
+  };
+
   const handleSincronizarPendentes = async () => {
     setSincronizando(true);
     try {
@@ -206,6 +219,12 @@ export function HistoryScreen() {
               <Text style={styles.muted}>
                 {formatarDataHoraPtBr(item.criadoEm)} • modelo {item.modeloVersao}
               </Text>
+              {empresa && !!item.falhaEnvio && <View>
+                <Text style={styles.danger}>{item.falhaEnvio}</Text>
+                <TouchableOpacity accessibilityRole="button" disabled={sincronizando} onPress={() => reenviar(item.id)}>
+                  <Text style={styles.filterText}>Tentar reenviar este lote</Text>
+                </TouchableOpacity>
+              </View>}
               {empresa && (item.sincronizado || item.estadoEnvio === 'revogado') && <Text style={styles.muted}>
                 Auditoria · {parecerConhecido(item)}
               </Text>}

@@ -18,6 +18,7 @@ export interface ReciboInventario {
 
 export interface Contagem {
   recibo?: ReciboInventario;
+  falhaEnvio?: string;
   estadoEnvio?: 'pendente' | 'incerto' | 'enviado' | 'revogado';
   evidencia?: EvidenciaContagem;
   id: string;

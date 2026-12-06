@@ -1,5 +1,6 @@
 /* eslint-disable no-bitwise */
 import ImageResizer from '@bam.tech/react-native-image-resizer';
+import {NativeModules} from 'react-native';
 import RNFS from 'react-native-fs';
 import {Contagem} from '../../domain/entities/Contagem';
 import {
@@ -43,6 +44,7 @@ function mobileHeaders(cfg: AppServerConfig) {
 export interface SyncResult {
   sucesso: boolean;
   recibo?: Contagem['recibo'];
+  antesDoUpload?: boolean;
   statusCode?: number;
   status?: string;
   mensagem?: string;
@@ -444,6 +446,10 @@ export class DjangoSyncDataSource {
     const cfg = await this.obterConfig(false, escopo);
     const url = `${cfg.serverUrl}/api/sincronizar/`;
 
+    if (await NativeModules.SigaNetwork?.hasActiveNetwork() === false) {
+      return {sucesso: false, antesDoUpload: true, mensagem: 'Aparelho sem rede. Reconecte e tente novamente.'};
+    }
+
     const itens = montarItensPayload(c);
     const catalogo = await this.carregarCatalogo(cfg);
     if (catalogo) {
@@ -464,11 +470,11 @@ export class DjangoSyncDataSource {
         throw new Error('A captura do resultado está vazia.');
       }
     } catch {
-      return {sucesso: false, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
+      return {sucesso: false, antesDoUpload: true, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
     }
     if (fotoB64 && itens.length > 0) {
       if (fotoB64.length > 6_990_508) {
-        return {sucesso: false, mensagem: 'A foto excede o limite de 5 MB. A contagem permanece pendente.'};
+        return {sucesso: false, antesDoUpload: true, mensagem: 'A foto excede o limite de 5 MB. A contagem permanece pendente.'};
       }
       itens[0].foto_base64 = fotoB64;
     }
