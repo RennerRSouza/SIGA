@@ -418,6 +418,10 @@ class WebAdminFlowTests(TestCase):
             empresa=self.manager.empresa, status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
             data_inicio_evento=now.date(), data_fim_evento=now.date(),
         )
+        ItemSolicitacaoInteresse.objects.create(
+            solicitacao=order, classe_ativo=self.inventory.itens.get().classe_ativo,
+            quantidade_solicitada=2,
+        )
         task = NotificacaoInterna.objects.create(
             empresa=order.empresa, solicitacao=order, aceita_por=self.operator, aceita_em=now,
             tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
@@ -513,6 +517,17 @@ class WebAdminFlowTests(TestCase):
         self.client.post(self.audit_url, {**data, 'etapa_locacao': 'DEVOLUCAO'})
         self.inventory.refresh_from_db()
         self.assertIsNone(self.inventory.solicitacao_id)
+        item = self.inventory.itens.get()
+        item.qtd_confirmada_humano = 10
+        item.save(update_fields=['qtd_confirmada_humano'])
+        previous_status = self.inventory.status_auditoria
+        self.client.post(self.audit_url, {**data, 'etapa_locacao': 'ENTREGA'})
+        self.inventory.refresh_from_db()
+        self.assertEqual(self.inventory.status_auditoria, previous_status)
+        self.assertIsNone(self.inventory.solicitacao_id)
+        self.assertFalse(self.inventory.logs_auditoria.exists())
+        item.qtd_confirmada_humano = 8
+        item.save(update_fields=['qtd_confirmada_humano'])
         self.client.post(self.audit_url, {**data, 'etapa_locacao': 'ENTREGA'})
         self.inventory.refresh_from_db()
         self.assertEqual(self.inventory.etapa_locacao, 'ENTREGA')

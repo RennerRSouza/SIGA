@@ -925,9 +925,19 @@ class AuditoriaInventarioView(CompanyManagerMixin, View):
                     quantidades[item.classe_ativo_id] = (
                         quantidades.get(item.classe_ativo_id, 0) + item.qtd_confirmada_humano
                     )
-                if any(
-                    quantidades.get(item.classe_ativo_id, 0) < item.quantidade_solicitada
+                solicitadas = {
+                    item.classe_ativo_id: item.quantidade_solicitada
                     for item in pedido.itens.all()
+                }
+                if etapa == Inventario.EtapaLocacao.ENTREGA and any(
+                    quantidade > solicitadas.get(classe_id, 0)
+                    for classe_id, quantidade in quantidades.items()
+                ):
+                    messages.error(request, 'A entrega contém ativos sem reserva ou quantidades acima da reserva.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                if any(
+                    quantidades.get(classe_id, 0) < quantidade
+                    for classe_id, quantidade in solicitadas.items()
                 ):
                     messages.error(request, 'A contagem confirmada precisa cobrir todos os itens do pedido.')
                     return redirect('inventario_auditar', inventario_id=inventario_id)
