@@ -1,0 +1,89 @@
+name: Android Build (APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: 'Arquitetura(s) ABI (arm64-v8a para celular físico, x86_64 para emulador)'
+        required: true
+        default: 'arm64-v8a'
+        type: choice
+        options:
+          - arm64-v8a
+          - x86_64
+          - arm64-v8a,x86_64
+
+jobs:
+  build-android:
+    name: Build APK (${{ inputs.abi || 'arm64-v8a' }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Baixar código e modelos (Git LFS)
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verificar modelos TFLite (LFS)
+        run: |
+          for model in assets/models/yolo.tflite assets/models/yolo26n.tflite; do
+            if [ -f "$model" ]; then
+              SIZE=$(wc -c < "$model")
+              echo "$model: $SIZE bytes"
+              if [ "$SIZE" -lt 1000000 ]; then
+                echo "::error::$model parece um ponteiro do Git LFS, não o modelo real"
+                exit 1
+              fi
+            fi
+          done
+
+      - name: Configurar Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependências JS
+        run: npm ci
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar cache do Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compilar APK Release
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease -PreactNativeArchitectures="${{ inputs.abi || 'arm64-v8a' }}"
+
+      - name: Preparar e auditar artefato APK
+        id: meta
+        run: |
+          VERSION=$(grep -E 'versionName\s+"' android/app/build.gradle | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          ABI_RAW="${{ inputs.abi || 'arm64-v8a' }}"
+          ABI_LABEL=$(echo "$ABI_RAW" | tr ',' '-')
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="SIGA-${VERSION}-${ABI_LABEL}.apk"
+          cp "$APK_SRC" "$APK_OUT"
+          ls -lh "$APK_OUT"
+          sha256sum "$APK_OUT" | tee "${APK_OUT}.sha256"
+          echo "abi_label=${ABI_LABEL}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_OUT}" >> "$GITHUB_OUTPUT"
+
+      - name: Publicar APK como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SIGA-apk-${{ steps.meta.outputs.abi_label }}
+          path: |
+            frontend/${{ steps.meta.outputs.apk_name }}
+            frontend/${{ steps.meta.outputs.apk_name }}.sha256
+          retention-days: 14
