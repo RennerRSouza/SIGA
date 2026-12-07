@@ -234,6 +234,9 @@ export function HistoryScreen() {
                 </TouchableOpacity>
               )}
 
+              {item.evidencia?.politicaLocal && <Text style={styles.muted}>
+                Política local na confirmação · v{item.evidencia.politicaLocal.versao}
+              </Text>}
               {item.evidencia?.tarefa && (
                 <Text style={styles.muted}>
                   {item.evidencia.tarefa.etapa} · {item.evidencia.tarefa.titulo}

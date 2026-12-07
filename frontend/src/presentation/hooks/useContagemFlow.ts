@@ -122,7 +122,7 @@ export function useContagemFlow(
 
   const salvar = useCallback(async (pitchCaptura?: number | null, cameraRoll?: number | null, latitude?: number | null,
     longitude?: number | null, endereco?: string | null, tarefa?: ContextoTarefa,
-    fotoResultadoUri?: string) => {
+    fotoResultadoUri?: string, imagemRecebidaEm?: number) => {
     if (state.status !== 'done') {
       return;
     }
@@ -146,7 +146,7 @@ export function useContagemFlow(
     try {
       await container.salvarContagem.execute({
         imageUri,
-        evidencia: {tarefa, fotoResultadoUri},
+        evidencia: {tarefa, fotoResultadoUri, imagemRecebidaEm, politicaLocal: escopo === 'livre' ? undefined : {...regra}},
         resultado: state.resultado,
         totalConfirmado: confirmado,
         porClasseConfirmada,
@@ -163,7 +163,6 @@ export function useContagemFlow(
     }
   }, [
     state,
-    detections,
     imageUri,
     confirmado,
     porClasseConfirmada,

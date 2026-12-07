@@ -17,7 +17,10 @@ export function CameraScreen({ navigation, route }: Props) {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const hasAutoLaunchedRef = useRef(false);
-  const [previewImage, setPreviewImage] = useState<string | null>(() => route.params?.initialImageUri ?? null);
+  const [foto, setFoto] = useState(() => route.params?.initialImageUri
+    ? {uri: route.params.initialImageUri, recebidaEm: route.params.imagemRecebidaEm ?? Date.now()}
+    : null);
+  const previewImage = foto?.uri;
 
   const abrirCameraNativa = useCallback(async () => {
     if (busyRef.current) return;
@@ -27,7 +30,7 @@ export function CameraScreen({ navigation, route }: Props) {
     try {
       const uri = await captureNativePhoto();
       if (uri) {
-        setPreviewImage(uri);
+        setFoto({uri, recebidaEm: Date.now()});
       }
     } catch (e) {
       Alert.alert('Erro ao capturar', e instanceof Error ? e.message : String(e));
@@ -48,7 +51,7 @@ export function CameraScreen({ navigation, route }: Props) {
     try {
       const uri = await pickImage();
       if (uri) {
-        setPreviewImage(uri);
+        setFoto({uri, recebidaEm: Date.now()});
       }
     } catch (e) {
       Alert.alert('Erro', e instanceof Error ? e.message : String(e));
@@ -64,9 +67,10 @@ export function CameraScreen({ navigation, route }: Props) {
   };
 
   const analisarFoto = () => {
-    if (previewImage) {
+    if (foto) {
       navigation.navigate('Resultado', {
-        imageUri: previewImage,
+        imageUri: foto.uri,
+        imagemRecebidaEm: foto.recebidaEm,
         tarefa: route.params?.tarefa,
         cameraPitch: null,
         cameraRoll: null,

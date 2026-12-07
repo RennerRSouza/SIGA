@@ -88,7 +88,7 @@ export function HomeScreen({navigation}: Props) {
     try {
       const uri = await pickImage();
       if (uri) {
-        navigation.navigate('Camera', {initialImageUri: uri});
+        navigation.navigate('Camera', {initialImageUri: uri, imagemRecebidaEm: Date.now()});
       }
     } catch (error) {
       console.error('Erro ao abrir galeria:', error);

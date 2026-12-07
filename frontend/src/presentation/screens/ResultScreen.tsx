@@ -31,7 +31,7 @@ import {DENSITY_LABELS, MODEL_LABELS} from '../utils/analysisLabels';
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
-  const { imageUri, cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
+  const { imageUri, imagemRecebidaEm, cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
   const [devOptions] = useDevAnalysisOptions();
   const [editorOpen, setEditorOpen] = useState(false);
   const [showMarkers, setShowMarkers] = useState(true);
@@ -122,7 +122,7 @@ export function ResultScreen({ route, navigation }: Props) {
     let captured: string | undefined;
     try {
       captured = await captureRef(photo, {format: 'jpg', quality: 0.9, result: 'tmpfile'});
-      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa, captured);
+      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa, captured, imagemRecebidaEm);
       const syncRes = container.repo.ultimoResultadoSync;
       if (syncRes && !syncRes.sucesso) {
         const detalhe =

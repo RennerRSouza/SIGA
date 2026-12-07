@@ -5,9 +5,22 @@ export interface ContextoTarefa {
   etapa: 'Entrega' | 'Retirada';
 }
 
+export interface PoliticaOperacional {
+  tipoOperadorAlvo: string;
+  toleranciaErroIaPct: number;
+  limiteEdicaoManualPct: number;
+  exigeJustificativa: boolean;
+  bloquearExcessoEdicao: boolean;
+  horarioInicio: string | null;
+  horarioFim: string | null;
+  versao: number;
+}
+
 export interface EvidenciaContagem {
   tarefa?: ContextoTarefa;
   fotoResultadoUri?: string;
+  imagemRecebidaEm?: number;
+  politicaLocal?: PoliticaOperacional;
 }
 
 export interface ReciboInventario {

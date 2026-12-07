@@ -1,4 +1,5 @@
 import {NativeModules, Platform} from 'react-native';
+import type {PoliticaOperacional} from '../../domain/entities/Contagem';
 import {db} from '../../core/database/database';
 
 export interface AppServerConfig {
@@ -10,16 +11,7 @@ export interface AppServerConfig {
   escopo?: string;
 }
 
-export interface RegraOperacionalLocal {
-  tipoOperadorAlvo: string;
-  toleranciaErroIaPct: number;
-  limiteEdicaoManualPct: number;
-  exigeJustificativa: boolean;
-  bloquearExcessoEdicao: boolean;
-  horarioInicio: string | null;
-  horarioFim: string | null;
-  versao: number;
-}
+export type RegraOperacionalLocal = PoliticaOperacional;
 
 export const DEFAULT_REGRA_OPERACIONAL: RegraOperacionalLocal = {
   tipoOperadorAlvo: 'FUNCIONARIO',
