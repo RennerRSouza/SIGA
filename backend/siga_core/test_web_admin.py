@@ -77,6 +77,120 @@ class ConcurrentAcceptanceTests(TransactionTestCase):
             self.assertEqual(sorted(executor.map(accept, range(2))), [302, 404])
         self.assertEqual(Usuario.objects.filter(empresa=company, email='gestor@example.test').count(), 1)
 
+    def test_only_one_order_wins_last_stock_reservation(self):
+        company = Empresa.objects.create(razao_social='Reserva Race', schema_name='race_stock', subdominio='race-stock')
+        managers = [
+            Usuario.objects.create_user(username=f'gestor-res-{i}', empresa=company, tipo_operador='GESTOR')
+            for i in range(2)
+        ]
+        asset = ClasseAtivo.objects.create(empresa=company, nome_classe='Gradil', codigo_yolo='gradil', estoque_total=10)
+        today = timezone.localdate()
+        orders = []
+        for i in range(2):
+            order = SolicitacaoInteresse.objects.create(
+                empresa=company, nome_solicitante=f'Cliente {i}',
+                data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+                status=SolicitacaoInteresse.StatusEsteira.PENDENTE,
+            )
+            ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=8)
+            orders.append(order)
+        ready = Barrier(2, timeout=10)
+
+        def approve(pair):
+            manager, order = pair
+            close_old_connections()
+            try:
+                client = Client()
+                client.force_login(manager)
+                ready.wait()
+                return client.post(reverse('solicitacao_status', args=[order.pk]), {
+                    'status': SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+                    'parecer_logistica': 'Aprovacao concorrente',
+                }).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(approve, zip(managers, orders)))
+        approved = SolicitacaoInteresse.objects.filter(
+            empresa=company, status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        ).count()
+        self.assertEqual(approved, 1)
+
+    def test_only_one_manager_audits_same_inventory(self):
+        company = Empresa.objects.create(razao_social='Auditoria Race', schema_name='race_audit', subdominio='race-audit')
+        managers = [
+            Usuario.objects.create_user(username=f'gestor-aud-{i}', empresa=company, tipo_operador='GESTOR')
+            for i in range(2)
+        ]
+        operator = Usuario.objects.create_user(username='op-aud', empresa=company)
+        asset = ClasseAtivo.objects.create(empresa=company, nome_classe='Gradil', codigo_yolo='gradil', estoque_total=20)
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Evento Race',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=5)
+        now = timezone.now()
+        inv = Inventario.objects.create(
+            empresa=company, usuario=operator, data_hora_inicio=now, data_hora_fim=now,
+        )
+        ItemInventario.objects.create(inventario=inv, classe_ativo=asset, qtd_detectada_ia=5, qtd_confirmada_humano=5)
+        url = reverse('inventario_auditar', args=[inv.pk])
+        ready = Barrier(2, timeout=10)
+
+        def decide(manager):
+            close_old_connections()
+            try:
+                client = Client()
+                client.force_login(manager)
+                ready.wait()
+                return client.post(url, {
+                    'acao': 'APROVAR', 'parecer': f'Decisao de {manager.username}',
+                    'solicitacao': order.pk, 'etapa_locacao': 'ENTREGA',
+                }).status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(decide, managers))
+        inv.refresh_from_db()
+        self.assertEqual(inv.status_auditoria, Inventario.StatusAuditoria.APROVADO)
+        self.assertEqual(LogAuditoria.objects.filter(inventario=inv).count(), 1)
+        self.assertEqual(
+            HistoricoEvento.objects.filter(solicitacao_vinculada=order, acao='ETAPA_LOGISTICA_CONCLUIDA').count(), 1,
+        )
+
+    def test_concurrent_sync_same_uuid_creates_single_inventory(self):
+        company = Empresa.objects.create(razao_social='Sync Race', schema_name='race_sync', subdominio='race-sync')
+        operator = Usuario.objects.create_user(username='op-sync-race', empresa=company)
+        asset = ClasseAtivo.objects.create(empresa=company, nome_classe='Gradil', codigo_yolo='gradil', estoque_total=20)
+        inv_id = str(uuid4())
+        now = timezone.now().isoformat()
+        payload = {
+            'id': inv_id, 'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 4, 'qtd_confirmada_humano': 4}],
+        }
+        url = reverse('api_sincronizar')
+        ready = Barrier(2, timeout=10)
+
+        def submit(_):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(operator)
+                ready.wait()
+                return client.post(url, payload, format='json').status_code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(submit, range(2)))
+        self.assertEqual(statuses, [201, 201])
+        self.assertEqual(Inventario.objects.filter(pk=inv_id).count(), 1)
+        self.assertEqual(ItemInventario.objects.filter(inventario_id=inv_id).count(), 1)
+
 
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class WebAdminFlowTests(TestCase):
