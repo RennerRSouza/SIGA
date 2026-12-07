@@ -37,6 +37,7 @@ export function useContagemFlow(
   const [justificativa, setJustificativa] = useState('');
   const [saving, setSaving] = useState(false);
   const [regra, setRegra] = useState<RegraOperacionalLocal>(REGRA_LIVRE);
+  const [escopoDaRegra, setEscopoDaRegra] = useState('livre');
   const [detections, setDetections] = useState<Detection[]>([]);
   const [runNonce, setRunNonce] = useState(0);
   const [runOptions, setRunOptions] = useState<DevAnalysisOptions>(() => getDevAnalysisOptions());
@@ -45,26 +46,22 @@ export function useContagemFlow(
   useEffect(() => {
     if (escopo === 'livre') {
       setRegra(REGRA_LIVRE);
+      setEscopoDaRegra('livre');
       return;
     }
     let ativo = true;
-    setRegra(DEFAULT_REGRA_OPERACIONAL);
-    container.configDs
-      .carregarRegraOperacional(escopo)
-      .then(r => {
-        if (ativo) {
-          setRegra(r);
-        }
-      })
-      .catch(() => undefined);
-    container.syncApi
-      .sincronizarRegraOperacional(escopo)
-      .then(r => {
-        if (ativo && r) {
-          setRegra(r);
-        }
-      })
-      .catch(() => undefined);
+    const carregar = async () => {
+      const local = await container.configDs.carregarRegraOperacional(escopo)
+        .catch(() => DEFAULT_REGRA_OPERACIONAL);
+      if (!ativo) return;
+      setRegra(local);
+      setEscopoDaRegra(escopo);
+
+      const remota = await container.syncApi.sincronizarRegraOperacional(escopo)
+        .catch(() => null);
+      if (ativo && remota) setRegra(remota);
+    };
+    void carregar();
     return () => {
       ativo = false;
     };
@@ -126,6 +123,9 @@ export function useContagemFlow(
     if (state.status !== 'done') {
       return;
     }
+    if (escopoDaRegra !== escopo) {
+      throw new Error('Aguarde o carregamento da política desta conta.');
+    }
     const criadoEm = Date.now();
     if (!estaDentroHorarioPermitido(regra, new Date(criadoEm))) {
       throw new Error(
@@ -172,6 +172,7 @@ export function useContagemFlow(
     excedeLimiteManual,
     divergenciaPercentual,
     escopo,
+    escopoDaRegra,
   ]);
 
   return {
