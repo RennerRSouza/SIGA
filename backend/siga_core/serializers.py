@@ -5,6 +5,7 @@ from io import BytesIO
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
+from django.utils import timezone
 from django.utils.text import slugify
 from PIL import Image, UnidentifiedImageError
 from rest_framework import serializers
@@ -12,6 +13,31 @@ from .models import (
     Inventario, ItemInventario, ClasseAtivo,
     RegraOperacionalMobile, TipoOperador
 )
+
+MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
+MAX_EVIDENCE_PIXELS = 20_000_000
+ALLOWED_IMAGE_FORMATS = {'JPEG': 'jpg', 'PNG': 'png', 'GIF': 'gif', 'WEBP': 'webp'}
+
+
+def dentro_janela_horario(momento, horario_inicio, horario_fim):
+    """Avalia se `momento` (datetime ou time) está dentro da janela [inicio, fim], suportando turno noturno."""
+    if not horario_inicio or not horario_fim:
+        return True
+    hora_local = timezone.localtime(momento).time() if hasattr(momento, 'date') else momento
+    if horario_inicio <= horario_fim:
+        return horario_inicio <= hora_local <= horario_fim
+    return hora_local >= horario_inicio or hora_local <= horario_fim
+
+
+def _validar_imagem_bytes(data):
+    if not data or len(data) > MAX_EVIDENCE_BYTES:
+        raise ValueError('Tamanho inválido')
+    with Image.open(BytesIO(data)) as image:
+        suffix = ALLOWED_IMAGE_FORMATS.get(image.format)
+        if not suffix or image.width * image.height > MAX_EVIDENCE_PIXELS:
+            raise ValueError('Formato ou dimensão inválida')
+        image.verify()
+    return suffix
 
 
 class ItemInventarioSyncSerializer(serializers.ModelSerializer):
@@ -29,8 +55,18 @@ class ItemInventarioSyncSerializer(serializers.ModelSerializer):
         ]
 
     def validate_foto(self, foto):
-        if foto is not None and foto.size > 5 * 1024 * 1024:
+        if foto is None:
+            return foto
+        if foto.size > MAX_EVIDENCE_BYTES:
             raise serializers.ValidationError('Envie uma imagem válida de até 5 MB.')
+        try:
+            pos = foto.tell() if hasattr(foto, 'tell') else 0
+            data = foto.read()
+            if hasattr(foto, 'seek'):
+                foto.seek(pos)
+            _validar_imagem_bytes(data)
+        except (ValueError, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as error:
+            raise serializers.ValidationError('Envie uma imagem válida de até 5 MB.') from error
         return foto
 
     def validate(self, attrs):
@@ -41,13 +77,7 @@ class ItemInventarioSyncSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'foto_base64': 'Envie apenas um formato de upload.'})
         try:
             data = base64.b64decode(encoded, validate=True)
-            if len(data) > 5 * 1024 * 1024:
-                raise ValueError
-            with Image.open(BytesIO(data)) as image:
-                suffix = {'JPEG': 'jpg', 'PNG': 'png', 'GIF': 'gif', 'WEBP': 'webp'}.get(image.format)
-                if not suffix or image.width * image.height > 20_000_000:
-                    raise ValueError
-                image.verify()
+            suffix = _validar_imagem_bytes(data)
         except (ValueError, binascii.Error, OSError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as error:
             raise serializers.ValidationError({'foto_base64': 'Envie uma imagem válida de até 5 MB.'}) from error
         attrs['foto'] = ContentFile(data, name=f'{uuid4()}.{suffix}')
@@ -79,12 +109,29 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         if bool(attrs.get('tarefa_id')) != bool(attrs.get('etapa_locacao')):
             raise serializers.ValidationError({'tarefa_id': 'Informe a tarefa e a etapa juntas.'})
 
+        inicio = attrs.get('data_hora_inicio')
+        fim = attrs.get('data_hora_fim')
+        if inicio and fim and fim < inicio:
+            raise serializers.ValidationError({
+                'data_hora_fim': 'A data/hora final não pode ser anterior ao início da captura.'
+            })
+
         # Busca a regra operacional para o perfil do operador (Funcionário vs. Terceirizado)
         tipo_alvo = usuario.tipo_operador if usuario.tipo_operador in [TipoOperador.FUNCIONARIO, TipoOperador.TERCEIRIZADO] else TipoOperador.FUNCIONARIO
         regra = RegraOperacionalMobile.objects.filter(
             empresa=empresa,
             tipo_operador_alvo=tipo_alvo
         ).first()
+
+        if regra and regra.limite_horario_ativo and regra.horario_inicio and regra.horario_fim and fim:
+            if not dentro_janela_horario(fim, regra.horario_inicio, regra.horario_fim):
+                raise serializers.ValidationError({
+                    'horario_operacional': (
+                        f"Captura registrada fora do horário permitido "
+                        f"({regra.horario_inicio.strftime('%H:%M')}–{regra.horario_fim.strftime('%H:%M')}). "
+                        f"Aguarde a janela operacional ou solicite ajuste da regra ao gestor."
+                    )
+                })
 
         tolerancia_ia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
         limite_edicao = regra.limite_edicao_manual_pct if regra else (

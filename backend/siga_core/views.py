@@ -39,7 +39,7 @@ from .models import (
     ParametrosLocacao, SolicitacaoInteresse, ItemSolicitacaoInteresse,
     NotificacaoInterna, HistoricoEvento, ConviteGestor
 )
-from .serializers import InventarioSyncSerializer
+from .serializers import InventarioSyncSerializer, dentro_janela_horario
 from .notification_email import send_customer_update, send_notification_email
 from .stock import RESERVATION_STATES, annotate_stock, calculate_stock
 from .access import register_user_activity, web_access_denied
@@ -173,9 +173,7 @@ def mobile_policy(user, rule=None):
     now = timezone.localtime().time()
     start = rule.horario_inicio if rule and rule.limite_horario_ativo else None
     end = rule.horario_fim if rule and rule.limite_horario_ativo else None
-    allowed = True
-    if start and end:
-        allowed = start <= now <= end if start <= end else now >= start or now <= end
+    allowed = dentro_janela_horario(now, start, end)
     return {
         'tipo_operador_alvo': profile,
         'limite_edicao_manual_pct': float(rule.limite_edicao_manual_pct) if rule else (
@@ -184,9 +182,11 @@ def mobile_policy(user, rule=None):
         'tolerancia_erro_ia_pct': float(rule.tolerancia_erro_ia_pct) if rule else 10.0,
         'exige_justificativa': rule.exige_justificativa if rule else True,
         'bloquear_excesso_edicao': True,
+        'limite_horario_ativo': bool(rule and rule.limite_horario_ativo),
         'horario_inicio': start.strftime('%H:%M') if start else None,
         'horario_fim': end.strftime('%H:%M') if end else None,
         'versao': rule.versao if rule else 1,
+        'fuso_horario': timezone.get_current_timezone_name(),
         'servidor_hora_local': now.strftime('%H:%M'),
         'dentro_horario_permitido': allowed,
     }
@@ -377,30 +377,61 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                 transaction.set_rollback(True)
                 return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
 
-            # Persiste os itens
+            # Persiste os itens com limpeza de arquivos órfãos em caso de rollback ou falha de storage
             houve_divergencia = False
-            for item, item_id in zip(itens_data, item_ids):
-                classe_ativo = item['classe_ativo_instancia']
+            saved_files = []
+            try:
+                for item, item_id in zip(itens_data, item_ids):
+                    classe_ativo = item['classe_ativo_instancia']
 
-                item_obj, item_created = ItemInventario.objects.get_or_create(
-                    id=item_id,
-                    defaults={
-                        'inventario': inventario,
-                        'classe_ativo': classe_ativo,
-                        'qtd_detectada_ia': item.get('qtd_detectada_ia', 0),
-                        'qtd_confirmada_humano': item.get('qtd_confirmada_humano', 0),
-                        'justificativa': item.get('justificativa', ''),
-                        'detections_json': item.get('detections_json', []),
-                        'foto': item.get('foto')
-                    }
+                    item_obj, item_created = ItemInventario.objects.get_or_create(
+                        id=item_id,
+                        defaults={
+                            'inventario': inventario,
+                            'classe_ativo': classe_ativo,
+                            'qtd_detectada_ia': item.get('qtd_detectada_ia', 0),
+                            'qtd_confirmada_humano': item.get('qtd_confirmada_humano', 0),
+                            'justificativa': item.get('justificativa', ''),
+                            'detections_json': item.get('detections_json', []),
+                            'foto': item.get('foto')
+                        }
+                    )
+                    if not item_created:
+                        for storage, file_name in saved_files:
+                            try:
+                                storage.delete(file_name)
+                            except OSError:
+                                pass
+                        transaction.set_rollback(True)
+                        return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
+
+                    if item_obj.foto and item_obj.foto.name:
+                        saved_files.append((item_obj.foto.storage, item_obj.foto.name))
+
+                    tolerancia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
+                    if item_obj.divergencia_percentual > tolerancia:
+                        houve_divergencia = True
+            except OSError:
+                for storage, file_name in saved_files:
+                    try:
+                        storage.delete(file_name)
+                    except OSError:
+                        pass
+                transaction.set_rollback(True)
+                return Response(
+                    {
+                        'error': 'Falha temporária ao salvar a evidência fotográfica. Tente reenviar o lote.',
+                        'codigo': 'ERRO_ARMAZENAMENTO',
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
                 )
-                if not item_created:
-                    transaction.set_rollback(True)
-                    return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
-
-                tolerancia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
-                if item_obj.divergencia_percentual > tolerancia:
-                    houve_divergencia = True
+            except Exception:
+                for storage, file_name in saved_files:
+                    try:
+                        storage.delete(file_name)
+                    except OSError:
+                        pass
+                raise
 
             # Se algum item ultrapassou a tolerância da IA, marca o lote como DIVERGENTE
             if houve_divergencia:

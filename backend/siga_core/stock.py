@@ -61,7 +61,8 @@ def calculate_stock(assets, start, end, *, company, exclude_order=None):
         overdue = until < today
         if overdue and not was_delivered:
             continue
-        start_at = max(start, order.data_inicio_evento)
+        effective_start = min(today, order.data_inicio_evento) if was_delivered else order.data_inicio_evento
+        start_at = max(start, effective_start)
         stop_at = end if overdue else min(end, until)
         if start_at <= stop_at:
             changes[asset_id][start_at] += quantity
@@ -83,7 +84,54 @@ def calculate_stock(assets, start, end, *, company, exclude_order=None):
     return availability
 
 
+def physical_stock(assets, *, company):
+    """Separa saldo físico atual, unidades em campo (entregues e não devolvidas) e atraso de retirada."""
+    assets = list(assets)
+    today = timezone.localdate()
+    asset_ids = {asset.pk for asset in assets}
+    open_orders = {}
+    for item in reservations(company).select_related('solicitacao'):
+        if item.delivered:
+            open_orders[item.solicitacao_id] = item.solicitacao
+
+    em_campo = defaultdict(int)
+    atrasado = defaultdict(int)
+    if open_orders and asset_ids:
+        delivered_rows = ItemInventario.objects.filter(
+            inventario__empresa=company,
+            inventario__solicitacao_id__in=open_orders,
+            inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            classe_ativo_id__in=asset_ids,
+        ).values('inventario__solicitacao_id', 'classe_ativo_id').annotate(
+            total=Sum('qtd_confirmada_humano'),
+        )
+        for row in delivered_rows:
+            qtd = row['total'] or 0
+            cid = row['classe_ativo_id']
+            em_campo[cid] += qtd
+            if open_orders[row['inventario__solicitacao_id']].data_fim_evento < today:
+                atrasado[cid] += qtd
+
+    result = {}
+    for asset in assets:
+        in_field = em_campo[asset.pk]
+        overdue_qty = atrasado[asset.pk]
+        saldo = None if asset.estoque_total is None else max(0, asset.estoque_total - in_field)
+        result[asset.pk] = {
+            'em_campo': in_field,
+            'atrasado': overdue_qty,
+            'saldo_fisico': saldo,
+        }
+    return result
+
+
 def annotate_stock(assets, company, start, end):
+    assets = list(assets)
     availability = calculate_stock(assets, start, end, company=company)
+    physical = physical_stock(assets, company=company)
     for asset in assets:
         asset.disponivel, asset.proxima_liberacao = availability[asset.pk]
+        asset.em_campo = physical[asset.pk]['em_campo']
+        asset.atrasado = physical[asset.pk]['atrasado']
+        asset.saldo_fisico = physical[asset.pk]['saldo_fisico']

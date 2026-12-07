@@ -787,3 +787,191 @@ class WebAdminFlowTests(TestCase):
         finally:
             if item.foto:
                 item.foto.delete(save=True)
+
+    def test_operational_rule_schedule_window_overnight_and_snapshot(self):
+        from datetime import datetime, time
+        from uuid import uuid4
+
+        regra = RegraOperacionalMobile.objects.create(
+            empresa=self.manager.empresa,
+            tipo_operador_alvo='FUNCIONARIO',
+            limite_horario_ativo=True,
+            horario_inicio=time(8, 0),
+            horario_fim=time(9, 0),
+            versao=3,
+        )
+        asset = self.inventory.itens.get().classe_ativo
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        tz = timezone.get_current_timezone()
+
+        def payload(dt):
+            return {
+                'id': str(uuid4()),
+                'data_hora_inicio': dt.isoformat(),
+                'data_hora_fim': dt.isoformat(),
+                'itens': [{
+                    'classe_codigo': asset.codigo_yolo,
+                    'qtd_detectada_ia': 5,
+                    'qtd_confirmada_humano': 5,
+                }],
+            }
+
+        # 12:00 fora da janela 08:00-09:00 -> 422 recuperavel
+        fora = datetime(2026, 12, 7, 12, 0, tzinfo=tz)
+        resp_fora = api.post(reverse('api_sincronizar'), payload(fora), format='json')
+        self.assertEqual(resp_fora.status_code, 422)
+        self.assertIn('horario_operacional', resp_fora.data['detalhes'])
+        self.assertEqual(resp_fora.data['regra_operacional']['versao'], 3)
+
+        # 08:30 dentro da janela 08:00-09:00 -> 201 + snapshot preservado mesmo apos mudanca de regra
+        dentro = datetime(2026, 12, 7, 8, 30, tzinfo=tz)
+        body_ok = payload(dentro)
+        resp_ok = api.post(reverse('api_sincronizar'), body_ok, format='json')
+        self.assertEqual(resp_ok.status_code, 201)
+
+        # Gestor altera regra para turno noturno 22:00-06:00 (versao 4)
+        regra.horario_inicio = time(22, 0)
+        regra.horario_fim = time(6, 0)
+        regra.versao = 4
+        regra.save()
+
+        inv_hist = Inventario.objects.get(pk=body_ok['id'])
+        self.assertEqual(inv_hist.regra_snapshot['versao'], 3)
+        self.assertEqual(inv_hist.regra_snapshot['horario_inicio'], '08:00')
+        self.assertEqual(inv_hist.regra_snapshot['horario_fim'], '09:00')
+        self.assertTrue(inv_hist.regra_snapshot['limite_horario_ativo'])
+        self.assertIn('fuso_horario', inv_hist.regra_snapshot)
+
+        # Turno cruzando meia-noite: 23:30 e 02:00 aceitos; 12:00 rejeitado
+        self.assertEqual(api.post(reverse('api_sincronizar'), payload(datetime(2026, 12, 7, 23, 30, tzinfo=tz)), format='json').status_code, 201)
+        self.assertEqual(api.post(reverse('api_sincronizar'), payload(datetime(2026, 12, 8, 2, 0, tzinfo=tz)), format='json').status_code, 201)
+        self.assertEqual(api.post(reverse('api_sincronizar'), payload(datetime(2026, 12, 8, 12, 0, tzinfo=tz)), format='json').status_code, 422)
+
+    def test_evidence_validation_storage_failure_cleanup_and_resend_preservation(self):
+        import base64
+        from uuid import uuid4
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        asset = self.inventory.itens.get().classe_ativo
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        now = timezone.now().isoformat()
+
+        # 1. Upload direto corrompido rejeitado via serializer
+        from .serializers import ItemInventarioSyncSerializer
+        bad_file = SimpleUploadedFile('corrompida.jpg', b'nao-eh-uma-imagem-valida', content_type='image/jpeg')
+        ser = ItemInventarioSyncSerializer(data={
+            'classe_codigo': asset.codigo_yolo,
+            'qtd_detectada_ia': 2,
+            'qtd_confirmada_humano': 2,
+            'foto': bad_file,
+        })
+        self.assertFalse(ser.is_valid())
+        self.assertIn('foto', ser.errors)
+
+        # 2. Reenvio com mesmo UUID preserva midia ja confirmada
+        tiny_gif = (
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
+            b'\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00'
+            b'\x00\x02\x02D\x01\x00;'
+        )
+        inv_id = str(uuid4())
+        body = {
+            'id': inv_id,
+            'data_hora_inicio': now,
+            'data_hora_fim': now,
+            'itens': [{
+                'classe_codigo': asset.codigo_yolo,
+                'qtd_detectada_ia': 3,
+                'qtd_confirmada_humano': 3,
+                'foto_base64': base64.b64encode(tiny_gif).decode('ascii'),
+            }],
+        }
+        r1 = api.post(reverse('api_sincronizar'), body, format='json')
+        self.assertEqual(r1.status_code, 201)
+        saved_item = ItemInventario.objects.get(inventario_id=inv_id)
+        foto_name = saved_item.foto.name
+        try:
+            self.assertTrue(foto_name)
+            self.assertTrue(saved_item.foto.storage.exists(foto_name))
+            # Reenvio sem foto com mesmo UUID nao apaga nem sobrescreve evidencia confirmada
+            r2 = api.post(reverse('api_sincronizar'), {
+                'id': inv_id,
+                'data_hora_inicio': now,
+                'data_hora_fim': now,
+                'itens': [{'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 3, 'qtd_confirmada_humano': 3}],
+            }, format='json')
+            self.assertEqual(r2.status_code, 201)
+            saved_item.refresh_from_db()
+            self.assertEqual(saved_item.foto.name, foto_name)
+            self.assertTrue(saved_item.foto.storage.exists(foto_name))
+        finally:
+            if saved_item.foto:
+                saved_item.foto.delete(save=False)
+
+        # 3. Falha de armazenamento (OSError) faz rollback sem deixar inventario nem arquivo orfao
+        fail_id = str(uuid4())
+        with patch('django.core.files.storage.FileSystemStorage._save', side_effect=OSError('Disk full')):
+            r_fail = api.post(reverse('api_sincronizar'), {
+                'id': fail_id,
+                'data_hora_inicio': now,
+                'data_hora_fim': now,
+                'itens': [{
+                    'classe_codigo': asset.codigo_yolo,
+                    'qtd_detectada_ia': 2,
+                    'qtd_confirmada_humano': 2,
+                    'foto_base64': base64.b64encode(tiny_gif).decode('ascii'),
+                }],
+            }, format='json')
+        self.assertEqual(r_fail.status_code, 503)
+        self.assertEqual(r_fail.data['codigo'], 'ERRO_ARMAZENAMENTO')
+        self.assertFalse(Inventario.objects.filter(pk=fail_id).exists())
+
+    def test_physical_stock_separates_in_field_overdue_and_future_projection(self):
+        from .stock import annotate_stock, physical_stock
+
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        asset.estoque_total = 20
+        asset.save(update_fields=['estoque_total'])
+        today = timezone.localdate()
+
+        # Pedido futuro aprovado (nao entregue ainda): reserva projetada de 6, mas 0 em campo hoje
+        futuro = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Futuro',
+            data_inicio_evento=today + timedelta(days=5),
+            data_fim_evento=today + timedelta(days=6),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=futuro, classe_ativo=asset, quantidade_solicitada=6)
+
+        # Pedido atrasado (evento terminou ontem) ja entregue (4 unidades em campo atrasadas)
+        atrasado = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Atrasado',
+            data_inicio_evento=today - timedelta(days=2),
+            data_fim_evento=today - timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=atrasado, classe_ativo=asset, quantidade_solicitada=4)
+        inv_ent = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=atrasado,
+            etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(
+            inventario=inv_ent, classe_ativo=asset, qtd_detectada_ia=4, qtd_confirmada_humano=4,
+        )
+
+        phys = physical_stock([asset], company=company)[asset.pk]
+        self.assertEqual(phys['em_campo'], 4)
+        self.assertEqual(phys['atrasado'], 4)
+        self.assertEqual(phys['saldo_fisico'], 16)
+
+        # Projecao para data futura considera 4 em campo atrasados + 6 reservados futuros = 10 disponiveis
+        annotate_stock([asset], company, today + timedelta(days=5), today + timedelta(days=6))
+        self.assertEqual(asset.saldo_fisico, 16)
+        self.assertEqual(asset.em_campo, 4)
+        self.assertEqual(asset.atrasado, 4)
+        self.assertEqual(asset.disponivel, 10)
