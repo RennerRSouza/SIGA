@@ -28,6 +28,11 @@ class ItemInventarioSyncSerializer(serializers.ModelSerializer):
             'detections_json', 'foto', 'foto_base64'
         ]
 
+    def validate_foto(self, foto):
+        if foto is not None and foto.size > 5 * 1024 * 1024:
+            raise serializers.ValidationError('Envie uma imagem válida de até 5 MB.')
+        return foto
+
     def validate(self, attrs):
         encoded = attrs.pop('foto_base64', '')
         if not encoded:

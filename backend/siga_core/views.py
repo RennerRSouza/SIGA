@@ -362,6 +362,13 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
             if not created:
                 return self.resposta_reenvio(inventario, request.user)
 
+            policy = mobile_policy(request.user, regra)
+            inventario.regra_snapshot = {
+                key: value for key, value in policy.items()
+                if key not in ('servidor_hora_local', 'dentro_horario_permitido')
+            }
+            inventario.save(update_fields=['regra_snapshot'])
+
             item_ids = [
                 item.get('id') or uuid.uuid5(inventario_id, str(index))
                 for index, item in enumerate(itens_data)
@@ -985,7 +992,22 @@ class AuditoriaInventarioView(CompanyManagerMixin, View):
                 ):
                     messages.error(request, 'A entrega contém ativos sem reserva ou quantidades acima da reserva.')
                     return redirect('inventario_auditar', inventario_id=inventario_id)
-                if any(
+                if etapa == Inventario.EtapaLocacao.DEVOLUCAO:
+                    entregues = {}
+                    for item in ItemInventario.objects.filter(
+                        inventario__solicitacao=pedido, inventario__empresa=pedido.empresa,
+                        inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+                        inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
+                    ):
+                        entregues[item.classe_ativo_id] = (
+                            entregues.get(item.classe_ativo_id, 0) + item.qtd_confirmada_humano
+                        )
+                    if {key: qtd for key, qtd in quantidades.items() if qtd} != {
+                        key: qtd for key, qtd in entregues.items() if qtd
+                    }:
+                        messages.error(request, 'A retirada deve conferir com a entrega aprovada. Rejeite o lote para liberar uma nova conferência.')
+                        return redirect('inventario_auditar', inventario_id=inventario_id)
+                elif any(
                     quantidades.get(classe_id, 0) < quantidade
                     for classe_id, quantidade in solicitadas.items()
                 ):
@@ -1638,6 +1660,13 @@ class CentralNotificacoesView(CompanyManagerMixin, View):
                 pk=aviso.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
             ).first():
                 form.add_error('solicitacao', 'O pedido precisa estar aprovado para ser vinculado.')
+                return self.get(request, form=form)
+            if (
+                aviso.tipo == NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL
+                and aviso.solicitacao_id
+                and aviso.solicitacao.itens.filter(classe_ativo__somente_manual=True).exists()
+            ):
+                form.add_error('solicitacao', 'O pedido contém ativos manuais sem fluxo de conferência no aplicativo.')
                 return self.get(request, form=form)
             aviso.save()
             HistoricoEvento.objects.create(

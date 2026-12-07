@@ -207,6 +207,7 @@ class Inventario(models.Model):
     usuario = models.ForeignKey(Usuario, on_delete=models.PROTECT, related_name='inventarios')
     dispositivo = models.ForeignKey(DispositivoMovel, on_delete=models.SET_NULL, null=True, blank=True)
     regra_operacional = models.ForeignKey(RegraOperacionalMobile, on_delete=models.SET_NULL, null=True, blank=True)
+    regra_snapshot = models.JSONField(null=True, blank=True, editable=False)
     data_hora_inicio = models.DateTimeField()
     data_hora_fim = models.DateTimeField()
     status_auditoria = models.CharField(

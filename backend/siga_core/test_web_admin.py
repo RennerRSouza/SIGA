@@ -219,6 +219,8 @@ class WebAdminFlowTests(TestCase):
         url = reverse('api_sincronizar')
         self.assertEqual(client.post(url, data, format='json').status_code, 201)
         inventory = Inventario.objects.get(pk=data['id'])
+        snapshot = inventory.regra_snapshot
+        self.assertIn('versao', snapshot)
         status_url = reverse('api_inventario_status', args=[inventory.pk])
         result = client.get(status_url)
         self.assertEqual(result.status_code, 200)
@@ -243,6 +245,7 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(client.get(status_url).status_code, 404)
         self.assertEqual(client.post(url, data, format='json').status_code, 404)
         inventory.refresh_from_db()
+        self.assertEqual(inventory.regra_snapshot, snapshot)
         self.assertEqual(inventory.empresa_id, self.manager.empresa_id)
 
     def test_revocation_preserves_inventory_and_blocks_audit(self):
@@ -528,6 +531,13 @@ class WebAdminFlowTests(TestCase):
             'destinatario': self.operator.pk, 'solicitacao': order.pk,
             'tipo': 'TAREFA_OPERACIONAL', 'titulo': 'Entrega', 'mensagem': 'Separar os itens.',
         }
+        asset.somente_manual = True
+        asset.save(update_fields=['somente_manual'])
+        response = self.client.post(reverse('central_notificacoes'), task)
+        self.assertContains(response, 'sem fluxo de conferência')
+        self.assertFalse(NotificacaoInterna.objects.filter(titulo='Entrega').exists())
+        asset.somente_manual = False
+        asset.save(update_fields=['somente_manual'])
         with patch('siga_core.views.send_notification_email', return_value='') as send:
             self.assertRedirects(self.client.post(reverse('central_notificacoes'), task), reverse('central_notificacoes'))
             send.assert_called_once()
@@ -559,8 +569,6 @@ class WebAdminFlowTests(TestCase):
         delivered_item.qtd_confirmada_humano = 10
         delivered_item.save(update_fields=['qtd_confirmada_humano'])
         self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 10)
-        delivered_item.qtd_confirmada_humano = 8
-        delivered_item.save(update_fields=['qtd_confirmada_humano'])
         now = timezone.now()
         returned = Inventario.objects.create(
             empresa=company, usuario=self.manager, data_hora_inicio=now, data_hora_fim=now,
@@ -568,6 +576,11 @@ class WebAdminFlowTests(TestCase):
         ItemInventario.objects.create(
             inventario=returned, classe_ativo=asset, qtd_detectada_ia=8, qtd_confirmada_humano=8,
         )
+        self.client.post(reverse('inventario_auditar', args=[returned.pk]), {**data, 'etapa_locacao': 'DEVOLUCAO'})
+        returned.refresh_from_db()
+        self.assertIsNone(returned.solicitacao_id)
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 10)
+        returned.itens.update(qtd_confirmada_humano=10)
         self.client.post(reverse('inventario_auditar', args=[returned.pk]), {**data, 'etapa_locacao': 'DEVOLUCAO'})
         returned.refresh_from_db()
         self.assertEqual(returned.solicitacao, order)
