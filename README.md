@@ -1,5 +1,7 @@
 # SIGA — Sistema Inteligente de Gestão de Ativos
 
+Apresentação : https://drive.google.com/file/d/1qU_VFAuD0LzRgAfeoV3mItWnhGuPbTQ1/view?usp=sharing
+
 Aplicativo móvel com Visão Computacional embarcada (100% offline) e painel administrativo web (SIGA Web Admin) voltados para empresas de locação de estruturas para eventos, automatizando a contagem, conferência e auditoria de ativos empilhados em galpões e eventos.
 
 ## Arquitetura do Monorepo
