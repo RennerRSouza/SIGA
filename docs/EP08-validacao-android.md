@@ -15,9 +15,11 @@
 - **Imagem e busca.** A câmera nativa capturou e devolveu a imagem à prévia. A galeria abriu o seletor do Android, devolveu a imagem à prévia e avançou para seleção de objetos. A busca parcial por código ignorou maiúsculas e minúsculas.
 - **Retirada offline.** A análise de Gradil foi concluída em campo. O modo avião deixou o lote pendente. O Histórico recuperou o registro após `adb shell am force-stop` e registrou a política local v8. O reenvio por lote após reconexão retornou 201 e o app exibiu `Enviado` e `Auditoria · Em análise`. O Django registrou um único inventário `DEVOLUCAO` para a retirada testada.
 - **Mídia e revogação.** A auditoria de gestor incluiu a URL da foto. O GET autenticado devolveu 200, `image/jpeg` e 22.875 bytes. A revogação acionada pelo app exibiu `Desincronizado` e `Auditoria · Revogado`.
-- **Automação local.** TypeScript passou. Jest passou com 28 suítes e 167 testes antes da correção de data, que também passou no teste dirigido. Cinco testes de contrato Django passaram. O lint dos arquivos da EP08 passou. O lint geral apontou a função preexistente `buildPairedTableObjects` sem uso em `tableRowFilter.ts`.
+- **Automação local.** TypeScript passou. Jest passou com 28 suítes e 167 testes, incluindo a correção de data. Cinco testes de contrato Django passaram. O lint dos arquivos da EP08 passou. O lint geral apontou a função preexistente `buildPairedTableObjects` sem uso em `tableRowFilter.ts`.
+
+**Entrega vinculada.** O operador aceitou a tarefa direta, capturou, analisou e enviou uma entrega. Django respondeu 201 e vinculou o inventário ao pedido como ENTREGA. O Histórico exibiu Em análise. Uma nova captura para a mesma etapa foi bloqueada com indicação do lote aguardando parecer.
 
 ## Pendências da homologação
 
-- SIGA-138 permanece em andamento. Faltam aparelho físico, EXIF, entrega completa no APK, retorno de parecer após reconexão e os ramos condicionados a decisões de produto e ao épico Web.
+- SIGA-138 permanece em andamento. Faltam aparelho físico, EXIF, retorno de parecer após reconexão e os ramos condicionados a decisões de produto e ao épico Web.
 - A precisão da IA e o alinhamento visual das marcações não foram avaliados nessa rodada. A foto verificada veio de uma contagem com zero detecções.
