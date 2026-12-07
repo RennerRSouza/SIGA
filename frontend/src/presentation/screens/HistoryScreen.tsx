@@ -241,7 +241,7 @@ export function HistoryScreen() {
                 <Text style={styles.muted}>
                   {item.evidencia.tarefa.etapa} · {item.evidencia.tarefa.titulo}
                   {item.evidencia.tarefa.pedidoId
-                    ? '\nPedido ' + item.evidencia.tarefa.pedidoId + ' · vínculo pela auditoria web'
+                    ? '\nPedido ' + item.evidencia.tarefa.pedidoId
                     : ''}
                 </Text>
               )}
