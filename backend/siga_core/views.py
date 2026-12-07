@@ -419,6 +419,42 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
         }, status=status.HTTP_201_CREATED)
 
 
+class StatusInventarioAPIView(MobileDeviceAPIView):
+    def get(self, request, pk):
+        lote = get_object_or_404(
+            Inventario.objects.select_related('solicitacao', 'tarefa'),
+            pk=pk, empresa_id=request.user.empresa_id, usuario_id=request.user.pk,
+        )
+        estados = Inventario.StatusAuditoria
+        pode_revogar = lote.status_auditoria in (estados.EM_ANALISE, estados.DIVERGENTE)
+        pode_reenviar = lote.status_auditoria in (estados.REJEITADO, estados.REVOGADO)
+        if pode_reenviar and lote.tarefa_id:
+            pedido = lote.solicitacao
+            pode_reenviar = bool(
+                pedido and pedido.status in RESERVATION_STATES
+                and lote.tarefa.aceita_por_id == request.user.pk and lote.tarefa.aceita_em
+            )
+            if pode_reenviar:
+                ativos = pedido.inventarios_locacao.exclude(
+                    status_auditoria__in=(estados.REJEITADO, estados.REVOGADO),
+                )
+                pode_reenviar = not ativos.filter(etapa_locacao=lote.etapa_locacao).exists()
+                if pode_reenviar and lote.etapa_locacao == Inventario.EtapaLocacao.DEVOLUCAO:
+                    pode_reenviar = ativos.filter(
+                        etapa_locacao=Inventario.EtapaLocacao.ENTREGA, status_auditoria=estados.APROVADO,
+                    ).exists()
+        response = Response({
+            'id': str(lote.pk),
+            'recebido': True,
+            'status': lote.status_auditoria,
+            'etapa_locacao': lote.etapa_locacao or None,
+            'pode_revogar': pode_revogar,
+            'pode_nova_tentativa': pode_reenviar,
+        })
+        response['Cache-Control'] = 'no-store'
+        return response
+
+
 class RevogarInventarioAPIView(MobileDeviceAPIView):
     def post(self, request, pk):
         estados = Inventario.StatusAuditoria
