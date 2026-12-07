@@ -90,7 +90,7 @@ class ConcurrentAcceptanceTests(TransactionTestCase):
             order = SolicitacaoInteresse.objects.create(
                 empresa=company, nome_solicitante=f'Cliente {i}',
                 data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
-                status=SolicitacaoInteresse.StatusEsteira.PENDENTE,
+                status=SolicitacaoInteresse.StatusEsteira.RECEBIDO,
             )
             ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=8)
             orders.append(order)
