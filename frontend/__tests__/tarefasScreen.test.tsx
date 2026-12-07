@@ -13,7 +13,7 @@ jest.mock('@react-navigation/native', () => ({
 it('mostra o pedido atribuído, inicia a entrega e recarrega após conflito ou aceite', async () => {
   const pedido = {
     id: 'pedido', cliente: 'Cliente Teste', endereco: 'Rua Teste', cep: '12345',
-    inicio: '2026-11-30T10:00:00Z', fim: '2026-12-01T10:00:00Z', itens: ['Gradil × 4'], status_logistica: 'AGUARDANDO',
+    inicio: '2026-11-30', fim: '2026-12-01', itens: ['Gradil × 4'], status_logistica: 'AGUARDANDO',
   };
   const aberta: TarefaCampo = {id: 'aberta', aberta: true, titulo: 'Tarefa aberta', mensagem: '', aceita_em: null, solicitacao: null};
   const atribuida: TarefaCampo = {...aberta, id: 'atribuida', aberta: false, titulo: 'Tarefa direta', solicitacao: pedido};
@@ -39,6 +39,7 @@ it('mostra o pedido atribuído, inicia a entrega e recarrega após conflito ou a
     expect(text()).toContain(pedido.cliente);
     expect(text()).toContain(pedido.endereco);
     expect(text()).toContain(pedido.itens[0]);
+    expect(text()).toMatch(/30\/11\/2026\s+até\s+01\/12\/2026/);
     expect(buttons('Contar entrega')).toHaveLength(0);
 
     await renderer.act(async () => { await buttons('Aceitar tarefa')[0].props.onPress(); });

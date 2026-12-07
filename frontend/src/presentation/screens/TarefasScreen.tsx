@@ -13,6 +13,8 @@ import type {RootStackParamList} from '../navigation/types';
 type Props = NativeStackScreenProps<RootStackParamList, 'Tarefas'>;
 
 function formatarData(data: string): string {
+  const diaCivil = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data);
+  if (diaCivil) return `${diaCivil[3]}/${diaCivil[2]}/${diaCivil[1]}`;
   const date = new Date(data);
   return Number.isNaN(date.getTime()) ? data : date.toLocaleString('pt-BR');
 }
