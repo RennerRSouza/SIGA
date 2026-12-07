@@ -25,8 +25,9 @@
         <span class="input-group-text bg-white border-end-0 text-muted">
           <i class="bi bi-search"></i>
         </span>
-        <input type="text" id="campoBuscaAtivo" class="form-control border-start-0" 
-               placeholder="Filtrar por nome ou categoria..." autocomplete="off">
+        <input type="search" id="campoBuscaAtivo" class="form-control border-start-0"
+               aria-label="Filtrar ativos por nome, categoria ou código"
+               placeholder="Filtrar por nome, categoria ou código..." autocomplete="off">
       </div>
     </div>
     <div class="col-md-6 col-lg-7 d-flex align-items-center justify-content-md-end mt-2 mt-md-0">
@@ -41,7 +42,8 @@
   {% for ativo in ativos %}
     <div class="col-sm-6 col-md-4 col-xl-3 item-ativo" 
          data-nome="{{ ativo.nome_classe|lower }}" 
-         data-categoria="{{ ativo.categoria|lower }}">
+         data-categoria="{{ ativo.categoria|lower }}"
+         data-codigo="{{ ativo.codigo_yolo|lower }}">
       <div class="card h-100 shadow-sm border-0">
         {% if ativo.imagem_referencia %}
           <img src="{% url 'protected_media' ativo.imagem_referencia.name %}" class="card-img-top" alt="{{ ativo.nome_classe }}" style="height: 180px; object-fit: cover;">
@@ -122,7 +124,9 @@
           const nome = card.getAttribute("data-nome") || "";
           const cat = card.getAttribute("data-categoria") || "";
 
-          if (nome.includes(termo) || cat.includes(termo)) {
+          const codigo = card.getAttribute("data-codigo") || "";
+
+          if (nome.includes(termo) || cat.includes(termo) || codigo.includes(termo)) {
             card.style.display = "";
             visiveis++;
           } else {
