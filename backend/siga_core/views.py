@@ -487,11 +487,20 @@ class StatusInventarioAPIView(MobileDeviceAPIView):
                 ativos = pedido.inventarios_locacao.exclude(
                     status_auditoria__in=(estados.REJEITADO, estados.REVOGADO),
                 )
-                pode_reenviar = not ativos.filter(etapa_locacao=lote.etapa_locacao).exists()
-                if pode_reenviar and lote.etapa_locacao == Inventario.EtapaLocacao.DEVOLUCAO:
-                    pode_reenviar = ativos.filter(
-                        etapa_locacao=Inventario.EtapaLocacao.ENTREGA, status_auditoria=estados.APROVADO,
-                    ).exists()
+                if lote.etapa_locacao == Inventario.EtapaLocacao.DEVOLUCAO:
+                    pode_reenviar = (
+                        ativos.filter(
+                            etapa_locacao=Inventario.EtapaLocacao.ENTREGA, status_auditoria=estados.APROVADO,
+                        ).exists()
+                        and not ativos.filter(
+                            etapa_locacao=Inventario.EtapaLocacao.DEVOLUCAO,
+                            status_auditoria__in=(estados.EM_ANALISE, estados.DIVERGENTE),
+                        ).exists()
+                        and bool(order_field_balance(pedido))
+                    )
+                else:
+                    pode_reenviar = not ativos.filter(etapa_locacao=lote.etapa_locacao).exists()
+        ultimo_log = lote.logs_auditoria.select_related('usuario_auditor').first()
         response = Response({
             'id': str(lote.pk),
             'recebido': True,
@@ -499,6 +508,12 @@ class StatusInventarioAPIView(MobileDeviceAPIView):
             'etapa_locacao': lote.etapa_locacao or None,
             'pode_revogar': pode_revogar,
             'pode_nova_tentativa': pode_reenviar,
+            'parecer': ultimo_log.parecer if ultimo_log else None,
+            'parecer_em': ultimo_log.data_hora.isoformat() if ultimo_log else None,
+            'auditor': (
+                (ultimo_log.usuario_auditor.get_full_name() or ultimo_log.usuario_auditor.username)
+                if ultimo_log else None
+            ),
         })
         response['Cache-Control'] = 'no-store'
         return response

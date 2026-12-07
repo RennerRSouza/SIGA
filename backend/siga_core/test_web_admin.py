@@ -227,12 +227,23 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(result.data['id'], data['id'])
         self.assertTrue(result.data['recebido'])
         self.assertTrue(result.data['pode_revogar'])
+        self.assertIsNone(result.data['parecer'])
+        self.assertIsNone(result.data['parecer_em'])
+        self.assertIsNone(result.data['auditor'])
         inventory.status_auditoria = Inventario.StatusAuditoria.APROVADO
         inventory.save(update_fields=['status_auditoria'])
+        LogAuditoria.objects.create(
+            inventario=inventory,
+            usuario_auditor=self.manager,
+            parecer='Contagem aprovada com evidência clara.',
+        )
         result = client.get(status_url)
         self.assertEqual(result.data['status'], Inventario.StatusAuditoria.APROVADO)
         self.assertFalse(result.data['pode_revogar'])
         self.assertFalse(result.data['pode_nova_tentativa'])
+        self.assertEqual(result.data['parecer'], 'Contagem aprovada com evidência clara.')
+        self.assertIsNotNone(result.data['parecer_em'])
+        self.assertTrue(result.data['auditor'])
         client.force_authenticate(self.operator)
         self.assertEqual(client.get(status_url).status_code, 404)
         client.force_authenticate(self.manager)
