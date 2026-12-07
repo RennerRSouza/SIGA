@@ -1,7 +1,7 @@
 /* eslint-disable no-bitwise */
-import ImageResizer from '@bam.tech/react-native-image-resizer';
+import {prepararFoto} from '../../core/media/prepararFoto';
 import {NativeModules} from 'react-native';
-import RNFS from 'react-native-fs';
+
 import {Contagem} from '../../domain/entities/Contagem';
 import {
   AppConfigDataSource,
@@ -199,39 +199,6 @@ export function montarItensPayload(c: Contagem): ItemSyncPayload[] {
   }
 
   return itens;
-}
-
-async function lerFotoBase64(imageUri: string): Promise<string | undefined> {
-  if (!imageUri) {
-    return undefined;
-  }
-  try {
-    const resized = await ImageResizer.createResizedImage(
-      imageUri,
-      1024,
-      1024,
-      'JPEG',
-      75,
-      0,
-      undefined,
-      false,
-      {mode: 'contain', onlyScaleDown: true},
-    );
-    try {
-      const targetPath = resized.path || resized.uri.replace('file://', '');
-      if (!targetPath) {
-        return undefined;
-      }
-      const b64 = await RNFS.readFile(targetPath, 'base64');
-      return b64 || undefined;
-    } finally {
-      if (resized.path) {
-        RNFS.unlink(resized.path).catch(() => undefined);
-      }
-    }
-  } catch {
-    return undefined;
-  }
 }
 
 async function lerJsonSeguro(response: Response): Promise<any> {
@@ -461,22 +428,12 @@ export class DjangoSyncDataSource {
         if (asset) item.classe_codigo = asset.codigo_yolo;
       }
     }
-    let fotoB64: string | undefined;
     try {
-      fotoB64 = c.evidencia?.fotoResultadoUri
-        ? await RNFS.readFile(c.evidencia.fotoResultadoUri.replace(/^file:\/\//, ''), 'base64')
-        : await lerFotoBase64(c.imageUri);
-      if (c.evidencia?.fotoResultadoUri && !fotoB64) {
-        throw new Error('A captura do resultado está vazia.');
-      }
-    } catch {
-      return {sucesso: false, antesDoUpload: true, mensagem: 'Não foi possível preparar a foto marcada. A contagem permanece pendente.'};
-    }
-    if (fotoB64 && itens.length > 0) {
-      if (fotoB64.length > 6_990_508) {
-        return {sucesso: false, antesDoUpload: true, mensagem: 'A foto excede o limite de 5 MB. A contagem permanece pendente.'};
-      }
-      itens[0].foto_base64 = fotoB64;
+      const foto = await prepararFoto(c.imageUri, c.evidencia?.fotoResultadoUri);
+      if (foto) itens[0].foto_base64 = foto;
+    } catch (error) {
+      return {sucesso: false, antesDoUpload: true,
+        mensagem: error instanceof Error ? error.message : 'Falha ao preparar a foto. Verifique o arquivo antes de reenviar.'};
     }
 
     const dataHoraIso = new Date(c.criadoEm).toISOString();

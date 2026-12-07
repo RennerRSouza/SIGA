@@ -78,6 +78,7 @@ jest.mock('react-native-fs', () => ({
   CachesDirectoryPath: '/mock/caches',
   TemporaryDirectoryPath: '/mock/temp',
   exists: jest.fn().mockResolvedValue(true),
+  stat: jest.fn().mockResolvedValue({size: 1024}),
   readFile: jest.fn().mockResolvedValue(''),
   writeFile: jest.fn().mockResolvedValue(undefined),
   unlink: jest.fn().mockResolvedValue(undefined),

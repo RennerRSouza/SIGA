@@ -1,3 +1,5 @@
+import jpeg from 'jpeg-js';
+import {fromByteArray} from 'base64-js';
 import ImageResizer from '@bam.tech/react-native-image-resizer';
 import RNFS from 'react-native-fs';
 import {gerarId} from '../src/core/utils/id';
@@ -77,11 +79,12 @@ describe('montarItensPayload', () => {
 
 describe('DjangoSyncDataSource', () => {
   const mockFetch = jest.fn();
+  const fotoTeste = fromByteArray(jpeg.encode({width: 2, height: 2, data: new Uint8Array(16).fill(255)}, 80).data);
 
   beforeEach(() => {
     (globalThis as any).fetch = mockFetch;
     mockFetch.mockReset();
-    (RNFS.readFile as jest.Mock).mockResolvedValue('AAAA');
+    (RNFS.readFile as jest.Mock).mockResolvedValue(fotoTeste);
     (ImageResizer.createResizedImage as jest.Mock).mockResolvedValue({
       uri: 'file:///mock/resized.jpg',
       path: '/mock/resized.jpg',
@@ -148,7 +151,7 @@ describe('DjangoSyncDataSource', () => {
 
     const body = JSON.parse(init.body);
     expect(body.lat_long).toBe('-23.550520,-46.633308');
-    expect(body.itens[0].foto_base64).toBe('AAAA');
+    expect(body.itens[0].foto_base64).toBe(fotoTeste);
     expect(body.itens[0].classe_codigo).toBe('black_fold_table');
   });
 
