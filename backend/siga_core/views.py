@@ -41,7 +41,7 @@ from .models import (
 )
 from .serializers import InventarioSyncSerializer, dentro_janela_horario
 from .notification_email import send_customer_update, send_notification_email
-from .stock import RESERVATION_STATES, annotate_stock, calculate_stock
+from .stock import RESERVATION_STATES, annotate_stock, calculate_stock, order_field_balance
 from .access import register_user_activity, web_access_denied
 from .forms import LimiteInatividadeForm
 
@@ -333,15 +333,22 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                         'error': 'O pedido desta tarefa não está mais disponível para envio.',
                         'codigo': 'PEDIDO_INDISPONIVEL',
                     }, status=409)
-                etapas = pedido.inventarios_locacao.exclude(
+                etapas = list(pedido.inventarios_locacao.exclude(
                     status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
-                ).values_list('etapa_locacao', 'status_auditoria')
-                if any(fase == etapa for fase, _ in etapas):
-                    return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
-                if etapa == Inventario.EtapaLocacao.DEVOLUCAO and (
-                    Inventario.EtapaLocacao.ENTREGA, Inventario.StatusAuditoria.APROVADO,
-                ) not in etapas:
-                    return Response({'error': 'A entrega precisa ser aprovada antes da retirada.'}, status=409)
+                ).values_list('etapa_locacao', 'status_auditoria'))
+                if etapa == Inventario.EtapaLocacao.ENTREGA:
+                    if any(fase == etapa for fase, _ in etapas):
+                        return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
+                elif etapa == Inventario.EtapaLocacao.DEVOLUCAO:
+                    if (Inventario.EtapaLocacao.ENTREGA, Inventario.StatusAuditoria.APROVADO) not in etapas:
+                        return Response({'error': 'A entrega precisa ser aprovada antes da retirada.'}, status=409)
+                    if any(
+                        fase == etapa and st in (Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE)
+                        for fase, st in etapas
+                    ):
+                        return Response({'error': 'Já existe inventário de retirada em análise.'}, status=409)
+                    if not order_field_balance(pedido):
+                        return Response({'error': 'A retirada deste pedido já foi totalmente encerrada.'}, status=409)
 
             inventario, created = Inventario.objects.get_or_create(
                 id=inventario_id,
@@ -409,7 +416,7 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                         saved_files.append((item_obj.foto.storage, item_obj.foto.name))
 
                     tolerancia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
-                    if item_obj.divergencia_percentual > tolerancia:
+                    if not classe_ativo.somente_manual and item_obj.divergencia_percentual > tolerancia:
                         houve_divergencia = True
             except OSError:
                 for storage, file_name in saved_files:
@@ -522,9 +529,11 @@ class RevogarInventarioAPIView(MobileDeviceAPIView):
 
 class CatalogoAtivosAPIView(MobileDeviceAPIView):
     def get(self, request):
-        assets = request.user.empresa.classes_ativos.filter(somente_manual=False).values(
-            'id', 'nome_classe', 'codigo_yolo', 'categoria',
-        )
+        incluir_manuais = (request.query_params.get('incluir_manuais') or '').lower() in {'1', 'true', 'sim'}
+        qs = request.user.empresa.classes_ativos.all()
+        if not incluir_manuais:
+            qs = qs.filter(somente_manual=False)
+        assets = qs.values('id', 'nome_classe', 'codigo_yolo', 'categoria', 'somente_manual')
         return Response(list(assets))
 
 
@@ -1000,12 +1009,13 @@ class AuditoriaInventarioView(CompanyManagerMixin, View):
                 ):
                     messages.error(request, 'Para vincular um pedido, selecione uma etapa e aprove o inventário.')
                     return redirect('inventario_auditar', inventario_id=inventario_id)
-                etapas = pedido.inventarios_locacao.filter(
+                etapas = list(pedido.inventarios_locacao.filter(
                     status_auditoria=Inventario.StatusAuditoria.APROVADO,
-                ).values_list('etapa_locacao', flat=True)
-                if etapa in etapas or (
-                    etapa == Inventario.EtapaLocacao.DEVOLUCAO and Inventario.EtapaLocacao.ENTREGA not in etapas
-                ):
+                ).values_list('etapa_locacao', flat=True))
+                if etapa == Inventario.EtapaLocacao.ENTREGA and etapa in etapas:
+                    messages.error(request, 'A entrega deste pedido já foi registrada.')
+                    return redirect('inventario_auditar', inventario_id=inventario_id)
+                if etapa == Inventario.EtapaLocacao.DEVOLUCAO and Inventario.EtapaLocacao.ENTREGA not in etapas:
                     messages.error(request, 'A entrega deve ser registrada antes da retirada. Cada etapa aceita um inventário.')
                     return redirect('inventario_auditar', inventario_id=inventario_id)
                 quantidades = {}
@@ -1017,47 +1027,114 @@ class AuditoriaInventarioView(CompanyManagerMixin, View):
                     item.classe_ativo_id: item.quantidade_solicitada
                     for item in pedido.itens.all()
                 }
-                if etapa == Inventario.EtapaLocacao.ENTREGA and any(
-                    quantidade > solicitadas.get(classe_id, 0)
-                    for classe_id, quantidade in quantidades.items()
-                ):
-                    messages.error(request, 'A entrega contém ativos sem reserva ou quantidades acima da reserva.')
-                    return redirect('inventario_auditar', inventario_id=inventario_id)
-                if etapa == Inventario.EtapaLocacao.DEVOLUCAO:
-                    entregues = {}
-                    for item in ItemInventario.objects.filter(
-                        inventario__solicitacao=pedido, inventario__empresa=pedido.empresa,
-                        inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
-                        inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
-                    ):
-                        entregues[item.classe_ativo_id] = (
-                            entregues.get(item.classe_ativo_id, 0) + item.qtd_confirmada_humano
+                autorizar_excedente = (request.POST.get('autorizar_excedente') or '').lower() in {'1', 'true', 'on', 'sim'}
+                modo_devolucao = (request.POST.get('modo_devolucao') or '').upper()
+                evento_acao = 'ETAPA_LOGISTICA_CONCLUIDA'
+                evento_extra = {}
+                encerrar_retirada = True
+
+                if etapa == Inventario.EtapaLocacao.ENTREGA:
+                    excedentes = {
+                        classe_id: quantidade - solicitadas.get(classe_id, 0)
+                        for classe_id, quantidade in quantidades.items()
+                        if quantidade > solicitadas.get(classe_id, 0)
+                    }
+                    if excedentes:
+                        if not autorizar_excedente:
+                            messages.error(request, 'A entrega contém ativos sem reserva ou quantidades acima da reserva.')
+                            return redirect('inventario_auditar', inventario_id=inventario_id)
+                        ativos_entrega = list(ClasseAtivo.objects.select_for_update().filter(
+                            empresa=pedido.empresa, pk__in=quantidades.keys(),
+                        ))
+                        disponibilidade = calculate_stock(
+                            ativos_entrega, pedido.data_inicio_evento, pedido.data_fim_evento,
+                            company=pedido.empresa, exclude_order=pedido.pk,
                         )
-                    if {key: qtd for key, qtd in quantidades.items() if qtd} != {
-                        key: qtd for key, qtd in entregues.items() if qtd
-                    }:
-                        messages.error(request, 'A retirada deve conferir com a entrega aprovada. Rejeite o lote para liberar uma nova conferência.')
+                        for ativo in ativos_entrega:
+                            disp = disponibilidade[ativo.pk][0]
+                            if disp is not None and quantidades.get(ativo.pk, 0) > disp:
+                                messages.error(
+                                    request,
+                                    f'Excedente indisponível para {ativo.nome_classe}: disponível {disp}, entrega {quantidades[ativo.pk]}.',
+                                )
+                                return redirect('inventario_auditar', inventario_id=inventario_id)
+                        evento_extra['excedente_autorizado'] = True
+                        evento_extra['excedentes'] = {str(k): v for k, v in excedentes.items()}
+                    elif any(
+                        quantidades.get(classe_id, 0) < quantidade
+                        for classe_id, quantidade in solicitadas.items()
+                    ):
+                        messages.error(request, 'A contagem confirmada precisa cobrir todos os itens do pedido.')
                         return redirect('inventario_auditar', inventario_id=inventario_id)
-                elif any(
-                    quantidades.get(classe_id, 0) < quantidade
-                    for classe_id, quantidade in solicitadas.items()
-                ):
-                    messages.error(request, 'A contagem confirmada precisa cobrir todos os itens do pedido.')
-                    return redirect('inventario_auditar', inventario_id=inventario_id)
+
+                if etapa == Inventario.EtapaLocacao.DEVOLUCAO:
+                    pendente = order_field_balance(pedido)
+                    if not pendente:
+                        messages.error(request, 'A retirada deste pedido já foi totalmente encerrada.')
+                        return redirect('inventario_auditar', inventario_id=inventario_id)
+                    if any(
+                        qtd > pendente.get(classe_id, 0)
+                        for classe_id, qtd in quantidades.items()
+                        if qtd > 0
+                    ):
+                        messages.error(request, 'A retirada excede o saldo ainda em campo para este pedido.')
+                        return redirect('inventario_auditar', inventario_id=inventario_id)
+                    faltantes = {
+                        classe_id: qtd_pend - quantidades.get(classe_id, 0)
+                        for classe_id, qtd_pend in pendente.items()
+                        if qtd_pend > quantidades.get(classe_id, 0)
+                    }
+                    if faltantes:
+                        if modo_devolucao == 'PARCIAL':
+                            encerrar_retirada = False
+                            evento_acao = 'DEVOLUCAO_PARCIAL_APROVADA'
+                            evento_extra['faltantes'] = {str(k): v for k, v in faltantes.items()}
+                        elif modo_devolucao == 'PERDA':
+                            evento_acao = 'PERDA_REGISTRADA_NA_DEVOLUCAO'
+                            evento_extra['perdas'] = {str(k): v for k, v in faltantes.items()}
+                            itens_por_classe = {}
+                            for it in inventario.itens.all():
+                                itens_por_classe.setdefault(it.classe_ativo_id, it)
+                            for classe_id, qtd_perdida in faltantes.items():
+                                item_alvo = itens_por_classe.get(classe_id)
+                                if item_alvo is None:
+                                    ItemInventario.objects.create(
+                                        inventario=inventario,
+                                        classe_ativo_id=classe_id,
+                                        qtd_detectada_ia=0,
+                                        qtd_confirmada_humano=0,
+                                        qtd_perda=qtd_perdida,
+                                        justificativa=parecer,
+                                    )
+                                else:
+                                    item_alvo.qtd_perda = (item_alvo.qtd_perda or 0) + qtd_perdida
+                                    item_alvo.save(update_fields=['qtd_perda'])
+                                ativo_obj = ClasseAtivo.objects.select_for_update().get(pk=classe_id)
+                                if ativo_obj.estoque_total is not None:
+                                    ativo_obj.estoque_total = max(0, ativo_obj.estoque_total - qtd_perdida)
+                                    ativo_obj.save(update_fields=['estoque_total'])
+                        else:
+                            messages.error(
+                                request,
+                                'A retirada deve conferir com a entrega aprovada. Selecione devolução parcial, registre a perda ou rejeite o lote para nova conferência.',
+                            )
+                            return redirect('inventario_auditar', inventario_id=inventario_id)
+
                 inventario.solicitacao = pedido
                 inventario.etapa_locacao = etapa
-                pedido.status_logistica = (
-                    SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA
-                    if etapa == Inventario.EtapaLocacao.ENTREGA
-                    else SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA
-                )
+                if etapa == Inventario.EtapaLocacao.ENTREGA:
+                    pedido.status_logistica = SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA
+                elif encerrar_retirada:
+                    pedido.status_logistica = SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA
+                else:
+                    pedido.status_logistica = SolicitacaoInteresse.StatusLogistica.RETIRADA_CAMINHO
                 pedido.save(update_fields=['status_logistica', 'atualizado_em'])
                 HistoricoEvento.objects.create(
                     empresa=pedido.empresa, autor=request.user, solicitacao_vinculada=pedido,
                     tipo_origem=HistoricoEvento.TipoOrigem.SISTEMA_WEB,
                     canal=HistoricoEvento.CanalComunicacao.INTERNO,
-                    acao='ETAPA_LOGISTICA_CONCLUIDA',
-                    payload={'status': pedido.status_logistica, 'inventario': str(inventario.pk)},
+                    acao=evento_acao,
+                    payload={'status': pedido.status_logistica, 'inventario': str(inventario.pk), **evento_extra},
                 )
             inventario.status_auditoria = novo_status
             inventario.save(update_fields=['status_auditoria', 'solicitacao', 'etapa_locacao'])
@@ -1691,13 +1768,6 @@ class CentralNotificacoesView(CompanyManagerMixin, View):
                 pk=aviso.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
             ).first():
                 form.add_error('solicitacao', 'O pedido precisa estar aprovado para ser vinculado.')
-                return self.get(request, form=form)
-            if (
-                aviso.tipo == NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL
-                and aviso.solicitacao_id
-                and aviso.solicitacao.itens.filter(classe_ativo__somente_manual=True).exists()
-            ):
-                form.add_error('solicitacao', 'O pedido contém ativos manuais sem fluxo de conferência no aplicativo.')
                 return self.get(request, form=form)
             aviso.save()
             HistoricoEvento.objects.create(

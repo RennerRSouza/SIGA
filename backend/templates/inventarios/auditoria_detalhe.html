@@ -239,6 +239,20 @@
           </div>
           {% endif %}
           <div class="mb-3">
+            <div class="form-check mb-2">
+              <input class="form-check-input" type="checkbox" name="autorizar_excedente" value="1" id="autorizar-excedente">
+              <label class="form-check-label small" for="autorizar-excedente">
+                Autorizar excedente na entrega (registrar unidades extras em campo)
+              </label>
+            </div>
+            <label for="modo-devolucao" class="form-label small mb-1">Tratamento de divergência na retirada</label>
+            <select id="modo-devolucao" name="modo_devolucao" class="form-select form-select-sm">
+              <option value="">Exigir conferência exata (padrão)</option>
+              <option value="PARCIAL">Devolução parcial (manter diferença pendente em campo)</option>
+              <option value="PERDA">Registrar diferença como perda/avaria e encerrar retirada</option>
+            </select>
+          </div>
+          <div class="mb-3">
             <label for="parecer" class="form-label fw-semibold">Parecer do Auditor (Obrigatório):</label>
             <textarea name="parecer" id="parecer" rows="4" class="form-control" 
                       placeholder="Descreva o motivo da aprovação ou rejeição (ex: recontagem física conferida no almoxarifado)..." required></textarea>

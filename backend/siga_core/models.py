@@ -226,6 +226,7 @@ class ItemInventario(models.Model):
     classe_ativo = models.ForeignKey(ClasseAtivo, on_delete=models.PROTECT, related_name='itens_inventariados')
     qtd_detectada_ia = models.PositiveIntegerField(default=0, help_text="Contagem detectada pela IA")
     qtd_confirmada_humano = models.PositiveIntegerField(default=0, help_text="Contagem ajustada pelo operador")
+    qtd_perda = models.PositiveIntegerField(default=0, help_text="Unidades registradas como perda/avaria na devolução")
     justificativa = models.TextField(blank=True, null=True, help_text="Opcional caso haja divergência")
     foto = models.ImageField(upload_to='contagens_fotos/', null=True, blank=True)
     detections_json = models.JSONField(default=list, blank=True, help_text="Bounding boxes [x, y, w, h, conf, class]")

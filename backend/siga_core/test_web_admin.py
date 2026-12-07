@@ -531,13 +531,6 @@ class WebAdminFlowTests(TestCase):
             'destinatario': self.operator.pk, 'solicitacao': order.pk,
             'tipo': 'TAREFA_OPERACIONAL', 'titulo': 'Entrega', 'mensagem': 'Separar os itens.',
         }
-        asset.somente_manual = True
-        asset.save(update_fields=['somente_manual'])
-        response = self.client.post(reverse('central_notificacoes'), task)
-        self.assertContains(response, 'sem fluxo de conferência')
-        self.assertFalse(NotificacaoInterna.objects.filter(titulo='Entrega').exists())
-        asset.somente_manual = False
-        asset.save(update_fields=['somente_manual'])
         with patch('siga_core.views.send_notification_email', return_value='') as send:
             self.assertRedirects(self.client.post(reverse('central_notificacoes'), task), reverse('central_notificacoes'))
             send.assert_called_once()
@@ -975,3 +968,193 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(asset.em_campo, 4)
         self.assertEqual(asset.atrasado, 4)
         self.assertEqual(asset.disponivel, 10)
+
+    def test_authorized_surplus_delivery_and_stock_cap(self):
+        from .stock import physical_stock
+
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        asset.estoque_total = 20
+        asset.save(update_fields=['estoque_total'])
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Evento Excedente',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=8)
+        item = self.inventory.itens.get()
+        item.qtd_confirmada_humano = 25
+        item.save(update_fields=['qtd_confirmada_humano'])
+
+        self.client.force_login(self.manager)
+        # Mesmo com autorizar_excedente, nao permite exceder estoque_total (25 > 20)
+        self.client.post(self.audit_url, {
+            'acao': 'APROVAR', 'parecer': 'Excedente acima do estoque',
+            'solicitacao': order.pk, 'etapa_locacao': 'ENTREGA', 'autorizar_excedente': '1',
+        })
+        self.inventory.refresh_from_db()
+        self.assertIsNone(self.inventory.solicitacao_id)
+
+        # Entrega 10 para pedido 8 com autorizacao do gestor -> aprovado, 10 em campo, saldo fisico 10
+        item.qtd_confirmada_humano = 10
+        item.save(update_fields=['qtd_confirmada_humano'])
+        self.client.post(self.audit_url, {
+            'acao': 'APROVAR', 'parecer': 'Cliente pediu 2 mesas extras no local',
+            'solicitacao': order.pk, 'etapa_locacao': 'ENTREGA', 'autorizar_excedente': '1',
+        })
+        self.inventory.refresh_from_db()
+        self.assertEqual(self.inventory.status_auditoria, Inventario.StatusAuditoria.APROVADO)
+        self.assertEqual(self.inventory.solicitacao, order)
+        self.assertEqual(physical_stock([asset], company=company)[asset.pk]['em_campo'], 10)
+        self.assertEqual(physical_stock([asset], company=company)[asset.pk]['saldo_fisico'], 10)
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 10)
+        evento = HistoricoEvento.objects.filter(solicitacao_vinculada=order, acao='ETAPA_LOGISTICA_CONCLUIDA').latest('criado_em')
+        self.assertTrue(evento.payload.get('excedente_autorizado'))
+
+    def test_partial_return_two_steps_and_loss_registration(self):
+        from .stock import order_field_balance, physical_stock
+
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        asset.estoque_total = 30
+        asset.save(update_fields=['estoque_total'])
+        today = timezone.localdate()
+        self.client.force_login(self.manager)
+
+        # Caso 1: entrega 8 -> devolucao parcial 7 -> devolucao complementar 1
+        order1 = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Parcial',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order1, classe_ativo=asset, quantidade_solicitada=8)
+        ent1 = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=order1,
+            etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ent1, classe_ativo=asset, qtd_detectada_ia=8, qtd_confirmada_humano=8)
+
+        ret1 = Inventario.objects.create(
+            empresa=company, usuario=self.operator,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ret1, classe_ativo=asset, qtd_detectada_ia=7, qtd_confirmada_humano=7)
+        self.client.post(reverse('inventario_auditar', args=[ret1.pk]), {
+            'acao': 'APROVAR', 'parecer': 'Devolucao parcial 7 de 8',
+            'solicitacao': order1.pk, 'etapa_locacao': 'DEVOLUCAO', 'modo_devolucao': 'PARCIAL',
+        })
+        ret1.refresh_from_db()
+        order1.refresh_from_db()
+        self.assertEqual(ret1.status_auditoria, Inventario.StatusAuditoria.APROVADO)
+        self.assertNotEqual(order1.status_logistica, SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA)
+        self.assertEqual(order_field_balance(order1), {asset.pk: 1})
+        self.assertEqual(physical_stock([asset], company=company)[asset.pk]['em_campo'], 1)
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 29)
+
+        # Segunda devolucao de 1 encerra o pedido
+        ret2 = Inventario.objects.create(
+            empresa=company, usuario=self.operator,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ret2, classe_ativo=asset, qtd_detectada_ia=1, qtd_confirmada_humano=1)
+        self.client.post(reverse('inventario_auditar', args=[ret2.pk]), {
+            'acao': 'APROVAR', 'parecer': 'Ultima unidade devolvida',
+            'solicitacao': order1.pk, 'etapa_locacao': 'DEVOLUCAO',
+        })
+        order1.refresh_from_db()
+        self.assertEqual(order1.status_logistica, SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA)
+        self.assertEqual(order_field_balance(order1), {})
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 30)
+
+        # Caso 2: entrega 25 -> retirada 24 com registro de 1 perda -> estoque_total baixa para 29 e pedido encerra
+        order2 = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Perda',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order2, classe_ativo=asset, quantidade_solicitada=25)
+        ent2 = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=order2,
+            etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ent2, classe_ativo=asset, qtd_detectada_ia=25, qtd_confirmada_humano=25)
+
+        ret_perda = Inventario.objects.create(
+            empresa=company, usuario=self.operator,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        item_ret = ItemInventario.objects.create(inventario=ret_perda, classe_ativo=asset, qtd_detectada_ia=24, qtd_confirmada_humano=24)
+        self.client.post(reverse('inventario_auditar', args=[ret_perda.pk]), {
+            'acao': 'APROVAR', 'parecer': '1 unidade quebrada no evento',
+            'solicitacao': order2.pk, 'etapa_locacao': 'DEVOLUCAO', 'modo_devolucao': 'PERDA',
+        })
+        order2.refresh_from_db()
+        asset.refresh_from_db()
+        item_ret.refresh_from_db()
+        self.assertEqual(order2.status_logistica, SolicitacaoInteresse.StatusLogistica.RETIRADA_REALIZADA)
+        self.assertEqual(item_ret.qtd_perda, 1)
+        self.assertEqual(asset.estoque_total, 29)
+        self.assertEqual(order_field_balance(order2), {})
+        self.assertTrue(HistoricoEvento.objects.filter(solicitacao_vinculada=order2, acao='PERDA_REGISTRADA_NA_DEVOLUCAO').exists())
+
+    def test_manual_only_assets_enabled_in_catalog_tasks_and_mixed_sync(self):
+        from uuid import uuid4
+
+        company = self.manager.empresa
+        detectavel = self.inventory.itens.get().classe_ativo
+        manual = ClasseAtivo.objects.create(
+            empresa=company, nome_classe='Toalha Branca', codigo_yolo='', somente_manual=True, estoque_total=50,
+        )
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Pedido Misto',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=detectavel, quantidade_solicitada=8)
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=manual, quantidade_solicitada=2)
+
+        # Publicacao de tarefa para pedido misto permitida
+        self.client.force_login(self.manager)
+        with patch('siga_core.views.send_notification_email', return_value=''):
+            resp = self.client.post(reverse('central_notificacoes'), {
+                'destinatario': self.operator.pk, 'solicitacao': order.pk,
+                'tipo': 'TAREFA_OPERACIONAL', 'titulo': 'Entrega Mista', 'mensagem': 'Conferir mesas e toalhas.',
+            })
+        self.assertRedirects(resp, reverse('central_notificacoes'))
+        self.assertTrue(NotificacaoInterna.objects.filter(titulo='Entrega Mista').exists())
+
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        # Catalogo com incluir_manuais=1 expoe o ativo manual; padrao mantem compatibilidade
+        cat_default = api.get(reverse('api_catalogo')).data
+        self.assertNotIn('Toalha Branca', {c['nome_classe'] for c in cat_default})
+        cat_all = api.get(reverse('api_catalogo') + '?incluir_manuais=1').data
+        manual_entry = next((c for c in cat_all if c['nome_classe'] == 'Toalha Branca'), None)
+        self.assertIsNotNone(manual_entry)
+        self.assertTrue(manual_entry['somente_manual'])
+
+        now = timezone.now().isoformat()
+        # Rejeita qtd_detectada_ia > 0 para ativo somente_manual
+        r_bad = api.post(reverse('api_sincronizar'), {
+            'id': str(uuid4()), 'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': 'Toalha Branca', 'qtd_detectada_ia': 2, 'qtd_confirmada_humano': 2}],
+        }, format='json')
+        self.assertEqual(r_bad.status_code, 422)
+
+        # Envio misto (8 detectaveis + 2 manuais com qtd_detectada_ia=0) aceito como EM_ANALISE
+        inv_id = str(uuid4())
+        r_ok = api.post(reverse('api_sincronizar'), {
+            'id': inv_id, 'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [
+                {'classe_codigo': detectavel.codigo_yolo, 'qtd_detectada_ia': 8, 'qtd_confirmada_humano': 8},
+                {'classe_codigo': 'Toalha Branca', 'qtd_detectada_ia': 0, 'qtd_confirmada_humano': 2},
+            ],
+        }, format='json')
+        self.assertEqual(r_ok.status_code, 201)
+        self.assertEqual(r_ok.data['status'], Inventario.StatusAuditoria.EM_ANALISE)

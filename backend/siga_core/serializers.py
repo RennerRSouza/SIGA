@@ -145,17 +145,19 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("O lote de inventário deve conter ao menos um item.")
 
         for item in itens_data:
-            codigo = item.get('classe_codigo')
+            codigo = (item.get('classe_codigo') or '').strip()
             if codigo.casefold() == 'table_joint':
                 codigo = 'mesa_bistro'
-            # Valida se a classe pertence ao catálogo da Empresa
-            catalogo = ClasseAtivo.objects.filter(empresa=empresa, somente_manual=False)
+            # Valida se a classe pertence ao catálogo da Empresa (incluindo ativos exclusivamente manuais)
+            catalogo = ClasseAtivo.objects.filter(empresa=empresa)
             normalizado = slugify(codigo).replace('-', '_')
             classe_ativo = (
-                catalogo.filter(codigo_yolo__iexact=codigo).first()
-                or catalogo.filter(codigo_yolo__iexact=normalizado).first()
+                catalogo.filter(codigo_yolo__iexact=codigo).exclude(codigo_yolo='').first()
+                or (catalogo.filter(codigo_yolo__iexact=normalizado).exclude(codigo_yolo='').first() if normalizado else None)
                 or catalogo.filter(nome_classe__iexact=codigo).first()
             )
+            if not classe_ativo and codigo.isdigit():
+                classe_ativo = catalogo.filter(pk=int(codigo)).first()
 
             if not classe_ativo:
                 raise serializers.ValidationError(
@@ -164,9 +166,18 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
 
             item['classe_ativo_instancia'] = classe_ativo
 
-            # Cálculo de divergência da IA vs. Operador Humano
             ia = item.get('qtd_detectada_ia', 0)
             humano = item.get('qtd_confirmada_humano', 0)
+            if classe_ativo.somente_manual:
+                if ia > 0:
+                    raise serializers.ValidationError({
+                        'qtd_detectada_ia': (
+                            f"Ativo exclusivamente manual '{classe_ativo.nome_classe}' não pode registrar contagem de IA."
+                        )
+                    })
+                continue
+
+            # Cálculo de divergência da IA vs. Operador Humano
             delta = abs(humano - ia)
             divergencia_pct = (Decimal(delta) / Decimal(ia) * Decimal('100.0')) if ia > 0 else (Decimal('0.0') if humano == 0 else Decimal('100.0'))
 
