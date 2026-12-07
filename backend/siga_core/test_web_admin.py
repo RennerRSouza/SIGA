@@ -531,6 +531,12 @@ class WebAdminFlowTests(TestCase):
         self.client.post(self.audit_url, {**data, 'etapa_locacao': 'ENTREGA'})
         self.inventory.refresh_from_db()
         self.assertEqual(self.inventory.etapa_locacao, 'ENTREGA')
+        delivered_item = self.inventory.itens.get()
+        delivered_item.qtd_confirmada_humano = 10
+        delivered_item.save(update_fields=['qtd_confirmada_humano'])
+        self.assertEqual(calculate_stock([asset], today, today, company=company)[asset.pk][0], 10)
+        delivered_item.qtd_confirmada_humano = 8
+        delivered_item.save(update_fields=['qtd_confirmada_humano'])
         now = timezone.now()
         returned = Inventario.objects.create(
             empresa=company, usuario=self.manager, data_hora_inicio=now, data_hora_fim=now,
