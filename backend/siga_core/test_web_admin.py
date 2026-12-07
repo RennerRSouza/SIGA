@@ -464,6 +464,16 @@ class WebAdminFlowTests(TestCase):
         self.assertEqual(order.status_logistica, SolicitacaoInteresse.StatusLogistica.ENTREGA_REALIZADA)
         data.update(id=str(uuid4()), etapa_locacao='DEVOLUCAO')
         self.assertEqual(api.post(url, data, format='json').status_code, 201)
+        order.status = SolicitacaoInteresse.StatusEsteira.CANCELADO_POR_LOGISTICA
+        order.save(update_fields=['status'])
+        self.assertEqual(api.get(reverse('api_tarefas')).data, [])
+        denied = api.post(reverse('api_tarefa_aceitar', args=[task.pk]))
+        self.assertEqual((denied.status_code, denied.data['codigo']), (409, 'PEDIDO_INDISPONIVEL'))
+        self.assertEqual(api.post(url, data, format='json').status_code, 201)
+        data['id'] = str(uuid4())
+        denied = api.post(url, data, format='json')
+        self.assertEqual((denied.status_code, denied.data['codigo']), (409, 'PEDIDO_INDISPONIVEL'))
+        self.assertFalse(Inventario.objects.filter(pk=data['id']).exists())
 
     @override_settings(WHATSAPP_WEBHOOK_ENABLED=False)
     def test_notifications_load_without_whatsapp(self):

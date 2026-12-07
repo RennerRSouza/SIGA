@@ -322,13 +322,17 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                     pk=tarefa_id, empresa=empresa, aceita_por=request.user, aceita_em__isnull=False,
                     tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
                 )
-                pedido = get_object_or_404(
-                    SolicitacaoInteresse.objects.select_for_update(),
+                pedido = SolicitacaoInteresse.objects.select_for_update().filter(
                     pk=tarefa.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
-                )
+                ).first()
                 existing = Inventario.objects.filter(pk=inventario_id).first()
                 if existing:
                     return self.resposta_reenvio(existing, request.user)
+                if pedido is None:
+                    return Response({
+                        'error': 'O pedido desta tarefa não está mais disponível para envio.',
+                        'codigo': 'PEDIDO_INDISPONIVEL',
+                    }, status=409)
                 etapas = pedido.inventarios_locacao.exclude(
                     status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
                 ).values_list('etapa_locacao', 'status_auditoria')
@@ -498,7 +502,10 @@ class TarefasMobileAPIView(MobileDeviceAPIView):
         ).filter(
             Q(aceita_por=request.user, aceita_em__isnull=False)
             | (Q(aceita_em__isnull=True) & (Q(destinatario=request.user) | Q(destinatario__isnull=True))),
-        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')[:50]
+        ).filter(
+            Q(solicitacao__isnull=True)
+            | Q(solicitacao__empresa=request.user.empresa, solicitacao__status__in=RESERVATION_STATES)
+        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')
         result = []
         for task in tasks:
             order = task.solicitacao
@@ -525,6 +532,13 @@ class AceitarTarefaMobileAPIView(MobileDeviceAPIView):
             )
             if task.destinatario_id and task.destinatario_id != request.user.pk:
                 raise Http404
+            if task.solicitacao_id and not SolicitacaoInteresse.objects.select_for_update().filter(
+                pk=task.solicitacao_id, empresa=request.user.empresa, status__in=RESERVATION_STATES,
+            ).first():
+                return Response({
+                    'detail': 'O pedido desta tarefa não está mais disponível para aceite.',
+                    'codigo': 'PEDIDO_INDISPONIVEL',
+                }, status=409)
             if task.aceita_em:
                 if task.aceita_por_id == request.user.pk:
                     return Response({'id': task.pk, 'aceita_em': task.aceita_em})
