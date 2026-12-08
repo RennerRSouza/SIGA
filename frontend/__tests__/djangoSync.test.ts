@@ -35,6 +35,15 @@ describe('montarItensPayload', () => {
     ...overrides,
   });
 
+  it('separa oito detectados de duas unidades exclusivamente manuais', () => {
+    const itens = montarItensPayload(baseContagem({porClasse: {Gradil: 8},
+      porClasseConfirmada: {Gradil: 8, Toalha: 2}, totalDetectado: 8, totalConfirmado: 10}));
+    expect(itens).toEqual([
+      {classe_codigo: 'Gradil', qtd_detectada_ia: 8, qtd_confirmada_humano: 8, justificativa: ''},
+      {classe_codigo: 'Toalha', qtd_detectada_ia: 0, qtd_confirmada_humano: 2, justificativa: ''},
+    ]);
+  });
+
   it('mantem quantidades exatas quando multi-classe nao sofre ajuste manual', () => {
     const itens = montarItensPayload(baseContagem());
     expect(itens).toEqual([
@@ -116,7 +125,7 @@ describe('DjangoSyncDataSource', () => {
       salvarRegraOperacional: jest.fn().mockImplementation(async (r: RegraOperacionalLocal) => r),
     }) as unknown as AppConfigDataSource;
 
-  it('envia lat_long, foto_base64 e X-Device-UUID e trata 201 Created', async () => {
+  it.each([8, undefined])('envia foto, dispositivo e a versão capturada %s no upload', async versao => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -126,7 +135,9 @@ describe('DjangoSyncDataSource', () => {
       text: async () => JSON.stringify({status: 'EM_ANALISE', message: 'OK'}),
     });
 
-    const ds = new DjangoSyncDataSource(criarConfigMock());
+    const config = criarConfigMock();
+    const politica = await config.carregarRegraOperacional();
+    const ds = new DjangoSyncDataSource(config);
     const res = await ds.sincronizarContagem({
       id: '550e8400-e29b-41d4-a716-446655440000',
       imageUri: 'file:///contagem.jpg',
@@ -138,18 +149,20 @@ describe('DjangoSyncDataSource', () => {
       sincronizado: false,
       latitude: -23.55052,
       longitude: -46.633308,
+      evidencia: versao === undefined ? undefined : {politicaLocal: {...politica, versao}},
     });
 
     expect(res.sucesso).toBe(true);
     expect(res.statusCode).toBe(201);
     expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(mockFetch.mock.calls[0][0]).toBe('http://192.168.1.78:8000/api/catalogo/');
+    expect(mockFetch.mock.calls[0][0]).toBe('http://192.168.1.78:8000/api/catalogo/?incluir_manuais=1');
 
     const [url, init] = mockFetch.mock.calls[1];
     expect(url).toBe('http://192.168.1.78:8000/api/sincronizar/');
     expect(init.headers['X-Device-UUID']).toBe('ANDROID-AABBCC11');
 
     const body = JSON.parse(init.body);
+    expect(body.regra_versao).toBe(versao);
     expect(body.lat_long).toBe('-23.550520,-46.633308');
     expect(body.itens[0].foto_base64).toBe(fotoTeste);
     expect(body.itens[0].classe_codigo).toBe('black_fold_table');

@@ -12,6 +12,6 @@ export function parecerConhecido(item: Contagem) {
 
 export function permiteRevogar(item: Contagem) {
   if (item.estadoEnvio === 'revogado') return false;
-  if (item.recibo) return ['EM_ANALISE', 'DIVERGENTE'].includes(item.recibo.status);
+  if (item.recibo) return item.recibo.podeRevogar ?? ['EM_ANALISE', 'DIVERGENTE'].includes(item.recibo.status);
   return item.estadoEnvio === 'incerto' || item.sincronizado;
 }

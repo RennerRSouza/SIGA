@@ -55,6 +55,17 @@ export class ContagemRepositoryImpl implements ContagemRepository {
     if (!this.api || this.emEnvio.has(item.id)) return {sucesso: false, mensagem: 'Envio já em andamento ou indisponível.'};
     this.emEnvio.add(item.id);
     try {
+      if (item.estadoEnvio === 'incerto' && escopo) {
+        try {
+          const recibo = await this.api.consultarInventario(item.id, escopo);
+          if (recibo) {
+            await this.ds.registrarRecibo(recibo);
+            return {sucesso: true, recibo, status: recibo.status};
+          }
+        } catch (erro) {
+          return {sucesso: false, mensagem: String(erro)};
+        }
+      }
       if (!await this.ds.iniciarEnvio(item.id, escopo)) return {sucesso: false, mensagem: 'O registro local não está mais pendente.'};
       const result = await this.api.sincronizarContagem(item, escopo);
       if (result.sucesso) {
@@ -136,6 +147,22 @@ export class ContagemRepositoryImpl implements ContagemRepository {
   async listarLegadosLocais() {
     if (await this.obterEscopo?.() !== 'livre') return [];
     return this.ds.listarResumosLegados();
+  }
+
+  async atualizarPareceres(): Promise<boolean> {
+    const escopo = await this.obterEscopo?.();
+    if (!this.api || !escopo || escopo === 'livre') return false;
+    let mudou = false;
+    for (const row of await this.ds.selectAll(escopo)) {
+      const lote = fromRow(row);
+      if (!lote.sincronizado && lote.estadoEnvio !== 'revogado') continue;
+      const recibo = await this.api.consultarInventario(lote.id, escopo);
+      if (recibo && JSON.stringify(lote.recibo) !== JSON.stringify({...lote.recibo, ...recibo})) {
+        await this.ds.registrarRecibo({...lote.recibo, ...recibo});
+        mudou = true;
+      }
+    }
+    return mudou;
   }
 
   async listar(): Promise<Contagem[]> {

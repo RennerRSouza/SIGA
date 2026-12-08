@@ -132,6 +132,9 @@ export function TarefasScreen({navigation}: Props) {
             {!tarefa.aceita_em && (
               <PrimaryButton label="Aceitar tarefa" onPress={() => aceitar(tarefa.id)} disabled={aceitando || carregando} />
             )}
+            {!tarefa.aberta && tarefa.aceita_em && !pedido && (
+              <PrimaryButton label="Conferir tarefa avulsa" onPress={() => iniciar(tarefa, 'Avulsa')} disabled={carregando || aceitando} />
+            )}
             {!tarefa.aberta && tarefa.aceita_em && pedido && (
               <View style={styles.actions}>
                 <PrimaryButton label="Contar entrega" onPress={() => iniciar(tarefa, 'Entrega')} disabled={carregando || aceitando || entregaConcluida} />

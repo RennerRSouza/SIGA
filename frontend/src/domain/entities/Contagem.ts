@@ -2,7 +2,7 @@ export interface ContextoTarefa {
   tarefaId: string;
   titulo: string;
   pedidoId?: string;
-  etapa: 'Entrega' | 'Retirada';
+  etapa: 'Entrega' | 'Retirada' | 'Avulsa';
 }
 
 export interface PoliticaOperacional {
@@ -21,12 +21,16 @@ export interface EvidenciaContagem {
   fotoResultadoUri?: string;
   imagemRecebidaEm?: number;
   politicaLocal?: PoliticaOperacional;
+  quantidadesManuais?: Record<string, number>;
 }
 
 export interface ReciboInventario {
   id: string;
   status: string;
   timestamp?: string;
+  parecer?: string | null;
+  podeRevogar?: boolean;
+  podeNovaTentativa?: boolean;
 }
 
 export interface Contagem {

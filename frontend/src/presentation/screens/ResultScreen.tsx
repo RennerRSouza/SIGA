@@ -41,6 +41,9 @@ export function ResultScreen({ route, navigation }: Props) {
   const [catalogo, setCatalogo] = useState<AnalysisObject[] | null>(null);
   const [falhaCatalogo, setFalhaCatalogo] = useState('');
   const [busca, setBusca] = useState('');
+  const [manuais, setManuais] = useState<string[]>([]);
+  const [quantidades, setQuantidades] = useState<Record<string, number>>({});
+  const temManual = Object.values(quantidades).some(q => q > 0);
   const [selecionados, setSelecionados] = useState<AnalysisObject[]>([]);
   const [objetosConfirmados, setObjetosConfirmados] = useState<AnalysisObject[] | null>(null);
   const [escopo, setEscopo] = useState('livre');
@@ -49,9 +52,9 @@ export function ResultScreen({ route, navigation }: Props) {
     let ativo = true;
     (async () => {
       const cfg = await container.configDs.carregarConfig();
-      const classes = cfg.escopo
-        ? companyAnalysisObjects(await container.syncApi.listarAtivosDetectaveis(cfg.escopo))
-        : ANALYSIS_OBJECTS;
+      const ativos = cfg.escopo ? await container.syncApi.listarAtivosDetectaveis(cfg.escopo) : undefined;
+      const classes = ativos ? companyAnalysisObjects(ativos.filter(a => !a.somente_manual)) : ANALYSIS_OBJECTS;
+      if (ativo) setManuais(ativos?.filter(a => a.somente_manual).map(a => a.nome_classe) ?? []);
       if (ativo) {
         setEscopo(cfg.escopo ?? 'livre');
         setCatalogo(classes);
@@ -77,7 +80,8 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch, objetosConfirmados, escopo);
+  } = useContagemFlow(imageUri, cameraPitch, objetosConfirmados, escopo, quantidades);
+
 
   const alternarObjeto = (item: AnalysisObject) => {
     setSelecionados(prev =>
@@ -121,7 +125,7 @@ export function ResultScreen({ route, navigation }: Props) {
     capturing.current = true;
     let captured: string | undefined;
     try {
-      captured = await captureRef(photo, {format: 'jpg', quality: 0.9, result: 'tmpfile'});
+      if (detections.length > 0) captured = await captureRef(photo, {format: 'jpg', quality: 0.9, result: 'tmpfile'});
       await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa, captured, imagemRecebidaEm);
       const syncRes = container.repo.ultimoResultadoSync;
       if (syncRes && !syncRes.sucesso) {
@@ -145,10 +149,10 @@ export function ResultScreen({ route, navigation }: Props) {
     }
   };
 
-  if (!objetosConfirmados || objetosConfirmados.length === 0) {
+  if (!objetosConfirmados) {
     const visiveis = catalogo && filtrarObjetos(catalogo, busca);
     const buttonLabel = selecionados.length === 0
-      ? 'Selecione ao menos 1 objeto'
+      ? (temManual ? 'Confirmar quantidades manuais' : 'Selecione ao menos 1 objeto')
       : selecionados.length === 1
         ? 'Analisar (1 objeto)'
         : `Analisar (${selecionados.length} objetos)`;
@@ -169,6 +173,16 @@ export function ResultScreen({ route, navigation }: Props) {
                 onChangeText={setBusca}
                 style={styles.searchInput}
               />
+              {manuais.filter(nome => nome.toLowerCase().includes(busca.toLowerCase())).map(nome => (
+                <View key={nome}>
+                  <Text style={styles.selectRowText}>{nome} · quantidade manual</Text>
+                  <TextInput keyboardType="number-pad" accessibilityLabel={`Quantidade manual de ${nome}`}
+                    style={styles.input} value={String(quantidades[nome] || '')}
+                    onChangeText={valor => {
+                      if (/^\d{0,9}$/.test(valor)) setQuantidades(prev => ({...prev, [nome]: Number(valor)}));
+                    }} />
+                </View>
+              ))}
               {selecionados.length > 0 && (
                 <View style={styles.selectionSummary}>
                   <Text style={styles.selectionSummaryText} numberOfLines={2}>
@@ -179,7 +193,7 @@ export function ResultScreen({ route, navigation }: Props) {
                   </TouchableOpacity>
                 </View>
               )}
-              {!visiveis?.length && <Text style={styles.muted}>
+              {!visiveis?.length && !manuais.some(nome => nome.toLowerCase().includes(busca.toLowerCase())) && <Text style={styles.muted}>
                 {catalogo.length ? 'Nenhum objeto corresponde à busca.' : 'A empresa ainda não tem ativos vinculados à IA.'}
               </Text>}
               {visiveis?.map((item, index) => {
@@ -200,12 +214,12 @@ export function ResultScreen({ route, navigation }: Props) {
               })}
             </>}
         </ScrollView>
-        {!!catalogo?.length && (
+        {(!!catalogo?.length || manuais.length > 0) && (
           <View style={styles.selectFooter}>
             <PrimaryButton
               label={buttonLabel}
               onPress={() => setObjetosConfirmados([...selecionados])}
-              disabled={selecionados.length === 0}
+              disabled={selecionados.length === 0 && !temManual}
             />
           </View>
         )}
@@ -213,7 +227,8 @@ export function ResultScreen({ route, navigation }: Props) {
     );
   }
 
-  const nomesSelecionados = objetosConfirmados.map(item => item.nome).join(', ');
+  const nomesSelecionados = [...objetosConfirmados.map(item => item.nome),
+    ...Object.keys(quantidades).filter(nome => quantidades[nome] > 0).map(nome => `${nome} (manual)`)].join(', ');
   const possuiYolo = objetosConfirmados.some(item => item.modelo !== 'efficientdet_lite2');
 
   if (state.status === 'processing') {

@@ -32,6 +32,7 @@ export function useContagemFlow(
   cameraPitch: number | null | undefined,
   objetos: readonly AnalysisObject[] | null,
   escopo: string,
+  quantidadesManuais: Record<string, number>,
 ) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
@@ -67,8 +68,14 @@ export function useContagemFlow(
     };
   }, [escopo]);
 
+  const apenasManual = objetos?.length === 0;
   useEffect(() => {
-    if (!objetos || objetos.length === 0) return;
+    if (!objetos) return;
+    if (apenasManual) {
+      setDetections([]);
+      setState({status: 'done', resultado: {detections: [], porClasse: {}, total: 0, duracaoMs: 0, modeloVersao: 'manual'}});
+      return;
+    }
     let cancelled = false;
     setState({status: 'processing'});
     setDetections([]);
@@ -87,7 +94,7 @@ export function useContagemFlow(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imageUri, cameraPitch, runNonce, runOptions, objetosKey]);
+  }, [imageUri, cameraPitch, runNonce, runOptions, objetosKey, apenasManual]);
 
   const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
     setJustificativa('');
@@ -105,11 +112,12 @@ export function useContagemFlow(
     setDetections(prev => prev.filter((_, i) => i !== index));
   }, []);
 
-  const porClasseConfirmada = countByClass(detections);
+  const confirmadasIA = countByClass(detections);
+  const porClasseConfirmada = {...confirmadasIA, ...Object.fromEntries(Object.entries(quantidadesManuais).filter(([, qtd]) => qtd > 0))};
   const confirmado = totalOf(porClasseConfirmada);
   const divergenciaPercentual = maxDivergence(
     state.status === 'done' ? state.resultado.porClasse : {},
-    porClasseConfirmada,
+    confirmadasIA,
   );
   const exigeJustificativa =
     regra.exigeJustificativa && divergenciaPercentual > regra.toleranciaErroIaPct;
@@ -146,7 +154,7 @@ export function useContagemFlow(
     try {
       await container.salvarContagem.execute({
         imageUri,
-        evidencia: {tarefa, fotoResultadoUri, imagemRecebidaEm, politicaLocal: escopo === 'livre' ? undefined : {...regra}},
+        evidencia: {tarefa, fotoResultadoUri, imagemRecebidaEm, quantidadesManuais, politicaLocal: escopo === 'livre' ? undefined : {...regra}},
         resultado: state.resultado,
         totalConfirmado: confirmado,
         porClasseConfirmada,
@@ -166,6 +174,7 @@ export function useContagemFlow(
     imageUri,
     confirmado,
     porClasseConfirmada,
+    quantidadesManuais,
     justificativa,
     regra,
     exigeJustificativa,

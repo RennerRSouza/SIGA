@@ -51,8 +51,8 @@ export class SqliteContagemDataSource {
 
   async registrarRecibo(recibo: NonNullable<import('../../domain/entities/Contagem').Contagem['recibo']>): Promise<void> {
     const revogado = recibo.status === 'REVOGADO';
-    await db.execute('UPDATE contagens SET falha_envio = NULL, recibo = ?, estado_envio = ?, sincronizado = ? WHERE id = ?',
-      [JSON.stringify(recibo), revogado ? 'revogado' : 'enviado', revogado ? 0 : 1, recibo.id]);
+    await db.execute("UPDATE contagens SET falha_envio = NULL, recibo = ?, estado_envio = ?, sincronizado = ? WHERE id = ? AND (COALESCE(estado_envio, '') <> 'revogado' OR ? = 1)",
+      [JSON.stringify(recibo), revogado ? 'revogado' : 'enviado', revogado ? 0 : 1, recibo.id, revogado ? 1 : 0]);
   }
 
   async marcarSincronizado(id: string): Promise<void> {

@@ -1,5 +1,5 @@
 import React from 'react';
-import {Text, TouchableOpacity} from 'react-native';
+import {Text, TextInput, TouchableOpacity} from 'react-native';
 import {launchCamera} from 'react-native-image-picker';
 import renderer from 'react-test-renderer';
 import {resetDevAnalysisOptions} from '../src/core/ai/devLabConfig';
@@ -149,6 +149,35 @@ describe('alinhamento Câmera/Galeria e múltipla seleção de objetos', () => {
       expect(goBack).toHaveBeenCalledTimes(1);
     } finally {
       await renderer.act(async () => { tree.unmount(); });
+    }
+  });
+
+  it('confirma ativo exclusivamente manual sem iniciar o detector', async () => {
+    const cfg = jest.spyOn(container.configDs, 'carregarConfig').mockResolvedValue({
+      serverUrl: 'https://siga.test', username: 'operador', password: '', deviceUuid: 'qa', deviceModel: 'Pixel', escopo: 'qa',
+    });
+    const catalogo = jest.spyOn(container.syncApi, 'listarAtivosDetectaveis').mockResolvedValue([
+      {nome_classe: 'Toalha', codigo_yolo: '', somente_manual: true},
+    ]);
+    const regra = jest.spyOn(container.syncApi, 'sincronizarRegraOperacional').mockResolvedValue(null);
+    const inferencia = jest.spyOn(container.contarObjetos, 'execute');
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await renderer.act(async () => {
+        tree = renderer.create(<ResultScreen navigation={{goBack: jest.fn()} as any}
+          route={{params: {imageUri: 'file:///foto.jpg'}} as any} />);
+      });
+      const input = tree.root.findAllByType(TextInput).find(i => i.props.accessibilityLabel === 'Quantidade manual de Toalha')!;
+      await renderer.act(async () => { input.props.onChangeText('2'); });
+      await renderer.act(async () => { findButtonByText(tree, 'Confirmar quantidades manuais')!.props.onPress(); });
+      expect(extractTexts(tree).join(' ')).toContain('Toalha (manual)');
+      expect(inferencia).not.toHaveBeenCalled();
+    } finally {
+      await renderer.act(async () => tree.unmount());
+      cfg.mockRestore();
+      catalogo.mockRestore();
+      regra.mockRestore();
+      inferencia.mockRestore();
     }
   });
 

@@ -36,9 +36,10 @@ export function HistoryScreen() {
       const conectado = Boolean(cfg.escopo);
       setEmpresa(conectado);
       if (!conectado) setStatus('');
+      else void container.repo.atualizarPareceres().then(mudou => { if (ativo && mudou) return recarregar(); }).catch(() => undefined);
     }).catch(() => undefined);
     return () => { ativo = false; };
-  }, []));
+  }, [recarregar]));
 
   const classes = [...new Set(items.flatMap(item =>
     groupObjectCounts(item.porClasse, [...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada ?? {})])
@@ -98,6 +99,10 @@ export function HistoryScreen() {
     setSincronizando(true);
     try {
       if (pendentesCount === 0) {
+        if (empresa) {
+          await container.repo.atualizarPareceres();
+          await recarregar();
+        }
         const regra = await container.syncApi.sincronizarRegraOperacional();
         const detalheRegra = regra
           ? `\nRegra v${regra.versao}: auditoria ${regra.toleranciaErroIaPct}% | máx. ${regra.limiteEdicaoManualPct}%.`
@@ -227,6 +232,8 @@ export function HistoryScreen() {
               </View>}
               {empresa && (item.sincronizado || item.estadoEnvio === 'revogado') && <Text style={styles.muted}>
                 Auditoria · {parecerConhecido(item)}
+                {item.recibo?.parecer ? `\n${item.recibo.parecer}` : ''}
+                {item.recibo?.podeNovaTentativa ? '\nNova conferência autorizada.' : ''}
               </Text>}
               {(item.estadoEnvio === 'pendente' || (empresa && permiteRevogar(item))) && (
                 <TouchableOpacity accessibilityRole="button" disabled={sincronizando} onPress={() => alterarEnvio(item.id, item.estadoEnvio !== 'pendente')}>
@@ -263,12 +270,13 @@ export function HistoryScreen() {
               {item.porClasseConfirmada && (
                 <Text style={styles.muted}>
                   {groupObjectCounts(item.porClasseConfirmada, [...Object.keys(item.porClasse), ...Object.keys(item.porClasseConfirmada)])
-                    .map(([label, count]) => `${objectDisplayName(label)}: ${count}`)
+                    .map(([label, count]) => `${objectDisplayName(label)}: ${count}${item.evidencia?.quantidadesManuais?.[label] ? ' (manual)' : ''}`)
                     .join(' • ')}
                 </Text>
               )}
-              {(item.totalConfirmado !== item.totalDetectado ||
-                (item.porClasseConfirmada && maxDivergence(item.porClasse, item.porClasseConfirmada) > 0)) && (
+              {(item.porClasseConfirmada ? maxDivergence(item.porClasse, Object.fromEntries(
+                Object.entries(item.porClasseConfirmada).filter(([label]) => !item.evidencia?.quantidadesManuais?.[label]),
+              )) > 0 : item.totalConfirmado !== item.totalDetectado) && (
                 <Text style={styles.muted}>corrigido (IA: {item.totalDetectado})</Text>
               )}
             </View>

@@ -29,6 +29,7 @@ export interface TarefaCampo {
 }
 
 interface ClasseCatalogo {
+  somente_manual?: boolean;
   nome_classe: string;
   codigo_yolo: string;
 }
@@ -273,6 +274,20 @@ export class DjangoSyncDataSource {
     return data;
   }
 
+  async consultarInventario(id: string, escopo: string): Promise<NonNullable<Contagem['recibo']> | null> {
+    const cfg = await this.obterConfig(false, escopo);
+    const response = await fetchComTimeout(`${cfg.serverUrl}/api/inventarios/${encodeURIComponent(id)}/`, {
+      headers: mobileHeaders(cfg),
+    });
+    if (response.status === 404) return null;
+    const data = await lerJsonSeguro(response);
+    if (!response.ok || data.id !== id || data.recebido !== true || typeof data.status !== 'string') {
+      throw new Error(`Consulta do lote indisponível (HTTP ${response.status}).`);
+    }
+    return {id, status: data.status, parecer: data.parecer, podeRevogar: data.pode_revogar,
+      podeNovaTentativa: data.pode_nova_tentativa};
+  }
+
   async revogarInventario(id: string, escopo?: string): Promise<void> {
     const cfg = await this.obterConfig(false, escopo);
     const response = await fetchComTimeout(
@@ -292,7 +307,7 @@ export class DjangoSyncDataSource {
       return cache.classes;
     }
     try {
-      const response = await fetchComTimeout(`${cfg.serverUrl}/api/catalogo/`, {
+      const response = await fetchComTimeout(`${cfg.serverUrl}/api/catalogo/?incluir_manuais=1`, {
         headers: mobileHeaders(cfg),
       });
       const classes = await lerJsonSeguro(response);
@@ -325,8 +340,11 @@ export class DjangoSyncDataSource {
       `${cfg.serverUrl}/api/tarefas/${encodeURIComponent(id)}/aceitar/`,
       {method: 'POST', headers: mobileHeaders(cfg)},
     );
-    if (response.status === 409) return 'conflito';
     const data = await lerJsonSeguro(response);
+    if (response.status === 409 && data.codigo === 'PEDIDO_INDISPONIVEL') {
+      throw new Error(data.error || 'Pedido indisponível. Atualize a lista de tarefas.');
+    }
+    if (response.status === 409) return 'conflito';
     if (!response.ok || typeof data.aceita_em !== 'string') {
       throw new Error(data.detail || data.error || `Falha ao aceitar tarefa (HTTP ${response.status}).`);
     }
@@ -425,7 +443,7 @@ export class DjangoSyncDataSource {
         const code = normalize(item.classe_codigo);
         const asset = catalogo.find(classe => normalize(classe.codigo_yolo) === code)
           ?? catalogo.find(classe => normalize(classe.nome_classe) === code);
-        if (asset) item.classe_codigo = asset.codigo_yolo;
+        if (asset) item.classe_codigo = asset.somente_manual ? asset.nome_classe : asset.codigo_yolo;
       }
     }
     try {
@@ -448,12 +466,13 @@ export class DjangoSyncDataSource {
     const tarefa = c.evidencia?.tarefa;
     const payload = {
       id: c.id,
+      regra_versao: c.evidencia?.politicaLocal?.versao,
       data_hora_inicio: dataHoraIso,
       data_hora_fim: dataHoraIso,
       lat_long: latLong,
       itens,
+      ...(tarefa && {tarefa_id: tarefa.tarefaId}),
       ...(tarefa?.pedidoId && {
-        tarefa_id: tarefa.tarefaId,
         etapa_locacao: tarefa.etapa === 'Entrega' ? 'ENTREGA' : 'DEVOLUCAO',
       }),
     };
