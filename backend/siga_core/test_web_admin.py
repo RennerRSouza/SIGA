@@ -1440,3 +1440,84 @@ class WebAdminFlowTests(TestCase):
         # Mesma captura declarando regra vigente v3 -> bloqueio estrito 422
         body_v3 = {**body, 'id': str(uuid4()), 'regra_versao': 3}
         self.assertEqual(api.post(reverse('api_sincronizar'), body_v3, format='json').status_code, 422)
+
+    def test_stock_calculation_ignores_other_classes_reservations_and_preserves_rules(self):
+        from .stock import physical_stock
+
+        company = self.manager.empresa
+        target_asset = self.inventory.itens.get().classe_ativo
+        target_asset.estoque_total = 30
+        target_asset.save(update_fields=['estoque_total'])
+        other_asset = ClasseAtivo.objects.create(
+            empresa=company, nome_classe='Cadeira Extra', codigo_yolo='cadeira_extra', estoque_total=500,
+        )
+        today = timezone.localdate()
+
+        # Reserva + entrega parcial + perda no ativo alvo
+        order_target = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Alvo',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order_target, classe_ativo=target_asset, quantidade_solicitada=10)
+        ent = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=order_target,
+            etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ent, classe_ativo=target_asset, qtd_detectada_ia=10, qtd_confirmada_humano=10)
+        dev = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=order_target,
+            etapa_locacao=Inventario.EtapaLocacao.DEVOLUCAO,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(
+            inventario=dev, classe_ativo=target_asset, qtd_detectada_ia=6, qtd_confirmada_humano=6, qtd_perda=1,
+        )
+
+        # Excedente autorizado de classe alvo entregue num pedido que so reservou outra classe
+        order_unrequested = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Excedente Nao Solicitado',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order_unrequested, classe_ativo=other_asset, quantidade_solicitada=5)
+        ent_extra = Inventario.objects.create(
+            empresa=company, usuario=self.operator, solicitacao=order_unrequested,
+            etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+            status_auditoria=Inventario.StatusAuditoria.APROVADO,
+            data_hora_inicio=timezone.now(), data_hora_fim=timezone.now(),
+        )
+        ItemInventario.objects.create(inventario=ent_extra, classe_ativo=target_asset, qtd_detectada_ia=2, qtd_confirmada_humano=2)
+
+        baseline_calc = calculate_stock([target_asset], today, today + timedelta(days=1), company=company)
+        baseline_phys = physical_stock([target_asset], company=company)
+        # 10 - 6 - 1 = 3 em campo no pedido alvo + 2 excedente nao solicitado = 5 em campo -> 25 disponivel / saldo fisico
+        self.assertEqual(baseline_calc[target_asset.pk][0], 25)
+        self.assertEqual(baseline_phys[target_asset.pk]['em_campo'], 5)
+        self.assertEqual(baseline_phys[target_asset.pk]['saldo_fisico'], 25)
+
+        # Adiciona 200 reservas de outra classe (nao devem alterar resultado nem numero de queries)
+        bulk_orders = [
+            SolicitacaoInteresse(
+                empresa=company, nome_solicitante=f'Outro {i}',
+                data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+                status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+            )
+            for i in range(200)
+        ]
+        SolicitacaoInteresse.objects.bulk_create(bulk_orders)
+        ItemSolicitacaoInteresse.objects.bulk_create([
+            ItemSolicitacaoInteresse(solicitacao=o, classe_ativo=other_asset, quantidade_solicitada=2)
+            for o in bulk_orders
+        ])
+
+        with self.assertNumQueries(3):
+            after_calc = calculate_stock([target_asset], today, today + timedelta(days=1), company=company)
+        with self.assertNumQueries(2):
+            after_phys = physical_stock([target_asset], company=company)
+
+        self.assertEqual(after_calc, baseline_calc)
+        self.assertEqual(after_phys, baseline_phys)

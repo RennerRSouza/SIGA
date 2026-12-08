@@ -1,7 +1,7 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from django.db.models import Exists, OuterRef, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.utils import timezone
 
 from .models import Inventario, ItemInventario, ItemSolicitacaoInteresse, SolicitacaoInteresse
@@ -47,14 +47,17 @@ def order_field_balance(order):
     return pending
 
 
-def reservations(company, *, exclude_order=None):
+def reservations(company, *, exclude_order=None, asset_ids=None):
     approved = Inventario.objects.filter(
         solicitacao_id=OuterRef('solicitacao_id'), empresa=company,
         status_auditoria=Inventario.StatusAuditoria.APROVADO,
     )
-    return ItemSolicitacaoInteresse.objects.filter(
+    qs = ItemSolicitacaoInteresse.objects.filter(
         solicitacao__empresa=company, solicitacao__status__in=RESERVATION_STATES,
-    ).exclude(solicitacao_id=exclude_order).annotate(
+    ).exclude(solicitacao_id=exclude_order)
+    if asset_ids is not None:
+        qs = qs.filter(classe_ativo_id__in=asset_ids)
+    return qs.annotate(
         delivered=Exists(approved.filter(etapa_locacao=Inventario.EtapaLocacao.ENTREGA)),
     ).select_related('solicitacao')
 
@@ -80,51 +83,95 @@ def _settled_by_order(company, order_ids, asset_ids=None):
     return settled
 
 
+def _delivered_by_order(company, asset_ids, *, exclude_order=None):
+    if not asset_ids:
+        return {}, {}
+    qs = ItemInventario.objects.filter(
+        inventario__empresa=company,
+        inventario__solicitacao__empresa=company,
+        inventario__solicitacao__status__in=RESERVATION_STATES,
+        inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
+        inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
+        classe_ativo_id__in=asset_ids,
+    ).exclude(inventario__solicitacao_id=exclude_order)
+    delivered_map = {}
+    order_dates = {}
+    for row in qs.values(
+        'inventario__solicitacao_id',
+        'classe_ativo_id',
+        'inventario__solicitacao__data_inicio_evento',
+        'inventario__solicitacao__data_fim_evento',
+    ).annotate(total=Sum('qtd_confirmada_humano')):
+        oid = row['inventario__solicitacao_id']
+        cid = row['classe_ativo_id']
+        delivered_map[(oid, cid)] = row['total'] or 0
+        order_dates[oid] = (
+            row['inventario__solicitacao__data_inicio_evento'],
+            row['inventario__solicitacao__data_fim_evento'],
+        )
+    return delivered_map, order_dates
+
+
 def calculate_stock(assets, start, end, *, company, exclude_order=None):
     """Peak concurrent reservations in the inclusive interval, and the next expected release."""
     assets = list(assets)
+    if not assets:
+        return {}
     today = timezone.localdate()
+    asset_ids = {asset.pk for asset in assets}
     changes = defaultdict(lambda: defaultdict(int))
     releases = defaultdict(set)
-    reserved = reservations(company, exclude_order=exclude_order)
+
+    # Filtra no SQL apenas reservas das classes consultadas (descartando nao-entregues fora da janela/vencidas)
+    reserved_rows = reservations(
+        company, exclude_order=exclude_order, asset_ids=asset_ids,
+    ).filter(
+        Q(delivered=True)
+        | Q(solicitacao__data_fim_evento__gte=today, solicitacao__data_inicio_evento__lte=end)
+    ).values(
+        'solicitacao_id',
+        'classe_ativo_id',
+        'quantidade_solicitada',
+        'solicitacao__data_inicio_evento',
+        'solicitacao__data_fim_evento',
+        'delivered',
+    )
+
     orders = {}
     quantities = {}
-    for item in reserved.select_related('solicitacao'):
-        orders[item.solicitacao_id] = (item.solicitacao, item.delivered)
-        quantities[item.solicitacao_id, item.classe_ativo_id] = item.quantidade_solicitada
+    for row in reserved_rows:
+        oid = row['solicitacao_id']
+        orders[oid] = (
+            row['solicitacao__data_inicio_evento'],
+            row['solicitacao__data_fim_evento'],
+            row['delivered'],
+        )
+        key = (oid, row['classe_ativo_id'])
+        quantities[key] = quantities.get(key, 0) + row['quantidade_solicitada']
 
-    asset_ids = {asset.pk for asset in assets}
-    delivered_rows = ItemInventario.objects.filter(
-        inventario__empresa=company,
-        inventario__solicitacao_id__in=orders,
-        inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
-        inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
-        classe_ativo__in=assets,
-    ).values('inventario__solicitacao_id', 'classe_ativo_id').annotate(
-        total=Sum('qtd_confirmada_humano'),
+    delivered_map, delivered_order_dates = _delivered_by_order(
+        company, asset_ids, exclude_order=exclude_order,
     )
-    delivered_map = {}
-    for item in delivered_rows:
-        key = (item['inventario__solicitacao_id'], item['classe_ativo_id'])
-        delivered_map[key] = item['total'] or 0
-        quantities[key] = max(quantities.get(key, 0), delivered_map[key])
+    for (oid, cid), qtd_entregue in delivered_map.items():
+        if oid not in orders:
+            d_ini, d_fim = delivered_order_dates[oid]
+            orders[oid] = (d_ini, d_fim, True)
+        key = (oid, cid)
+        quantities[key] = max(quantities.get(key, 0), qtd_entregue)
 
-    settled_map = _settled_by_order(company, orders.keys(), asset_ids=asset_ids)
+    settled_map = _settled_by_order(company, delivered_order_dates.keys(), asset_ids=asset_ids)
 
     for (order_id, asset_id), quantity in quantities.items():
-        if asset_id not in asset_ids:
-            continue
-        order, was_delivered = orders[order_id]
+        order_start, until, was_delivered = orders[order_id]
         if was_delivered:
             base_delivered = delivered_map.get((order_id, asset_id), 0)
             quantity = max(0, base_delivered - settled_map.get((order_id, asset_id), 0))
             if quantity == 0:
                 continue
-        until = order.data_fim_evento
         overdue = until < today
         if overdue and not was_delivered:
             continue
-        effective_start = min(today, order.data_inicio_evento) if was_delivered else order.data_inicio_evento
+        effective_start = min(today, order_start) if was_delivered else order_start
         start_at = max(start, effective_start)
         stop_at = end if overdue else min(end, until)
         if start_at <= stop_at:
@@ -150,35 +197,23 @@ def calculate_stock(assets, start, end, *, company, exclude_order=None):
 def physical_stock(assets, *, company):
     """Separa saldo físico atual, unidades em campo (entregues e ainda não devolvidas/perdidas) e atraso de retirada."""
     assets = list(assets)
+    if not assets:
+        return {}
     today = timezone.localdate()
     asset_ids = {asset.pk for asset in assets}
-    open_orders = {}
-    for item in reservations(company).select_related('solicitacao'):
-        if item.delivered:
-            open_orders[item.solicitacao_id] = item.solicitacao
+    delivered_map, delivered_order_dates = _delivered_by_order(company, asset_ids)
+    settled_map = _settled_by_order(company, delivered_order_dates.keys(), asset_ids=asset_ids)
 
     em_campo = defaultdict(int)
     atrasado = defaultdict(int)
-    if open_orders and asset_ids:
-        settled_map = _settled_by_order(company, open_orders.keys(), asset_ids=asset_ids)
-        delivered_rows = ItemInventario.objects.filter(
-            inventario__empresa=company,
-            inventario__solicitacao_id__in=open_orders,
-            inventario__etapa_locacao=Inventario.EtapaLocacao.ENTREGA,
-            inventario__status_auditoria=Inventario.StatusAuditoria.APROVADO,
-            classe_ativo_id__in=asset_ids,
-        ).values('inventario__solicitacao_id', 'classe_ativo_id').annotate(
-            total=Sum('qtd_confirmada_humano'),
-        )
-        for row in delivered_rows:
-            oid = row['inventario__solicitacao_id']
-            cid = row['classe_ativo_id']
-            rest = max(0, (row['total'] or 0) - settled_map.get((oid, cid), 0))
-            if rest <= 0:
-                continue
-            em_campo[cid] += rest
-            if open_orders[oid].data_fim_evento < today:
-                atrasado[cid] += rest
+    for (oid, cid), qtd_entregue in delivered_map.items():
+        rest = max(0, qtd_entregue - settled_map.get((oid, cid), 0))
+        if rest <= 0:
+            continue
+        em_campo[cid] += rest
+        _, until = delivered_order_dates[oid]
+        if until < today:
+            atrasado[cid] += rest
 
     result = {}
     for asset in assets:
