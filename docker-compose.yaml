@@ -1,16 +1,37 @@
-version: '3.8'
-
 services:
-  api:
-    build: 
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: siga_db
+      POSTGRES_USER: siga_user
+      POSTGRES_PASSWORD: siga_pass
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U siga_user -d siga_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: yolo_backend_api
+    container_name: siga_backend_django
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "8000:8000"
     volumes:
       - ./backend:/app
     environment:
-      - ENVIRONMENT=development
       - DEBUG=True
-    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
+      - SECRET_KEY=dev-local-secret-key-change-me
+      - DB_ENGINE=postgresql
+      - DB_NAME=siga_db
+      - DB_USER=siga_user
+      - DB_PASSWORD=siga_pass
+      - DB_HOST=db
+      - DB_PORT=5432
+    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000"

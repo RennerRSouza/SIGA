@@ -2,22 +2,56 @@ name: Backend CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "epic/siga-web-admin", "feat/site-render-siga" ]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-test.yml"
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "epic/siga-web-admin", "feat/site-render-siga" ]
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend-test.yml"
 
 jobs:
   test:
-    name: Build & Check Backend
+    name: Build & Check Backend (Django + PostgreSQL 16)
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: siga_test
+          POSTGRES_USER: siga_user
+          POSTGRES_PASSWORD: siga_pass
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U siga_user -d siga_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      DB_ENGINE: postgresql
+      DB_NAME: siga_test
+      DB_USER: siga_user
+      DB_PASSWORD: siga_pass
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      SECRET_KEY: ci-backend-test-secret-key-not-for-production
+      DEBUG: "True"
+
     steps:
       - name: Checkout do Repositório
         uses: actions/checkout@v4
 
-      - name: Setup Python 3.11
+      - name: Setup Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
 
       - name: Instalar Dependências
         working-directory: ./backend
@@ -25,6 +59,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Checagem de Sintaxe do FastAPI
+      - name: Django Check, Migrations & Testes (PostgreSQL 16)
         working-directory: ./backend
-        run: python -m py_compile src/main.py
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py test -v 2
