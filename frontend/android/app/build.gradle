@@ -1,6 +1,8 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply plugin: "com.google.gms.google-services"
+apply plugin: "com.google.firebase.crashlytics"
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -78,6 +80,15 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.siga.app"
+    sourceSets {
+        main {
+            // Fonte única dos modelos TFLite (evita duplicação com assets/models/ no repo e no APK)
+            assets.srcDirs += ['../../assets/models']
+        }
+    }
+    androidResources {
+        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:README.md'
+    }
     defaultConfig {
         applicationId "com.siga.app"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -113,6 +124,9 @@ android {
             signingConfig signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            firebaseCrashlytics {
+                nativeSymbolUploadEnabled true
+            }
         }
     }
 }

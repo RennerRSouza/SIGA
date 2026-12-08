@@ -2,18 +2,21 @@ import ImageResizer from '@bam.tech/react-native-image-resizer';
 import { toByteArray } from 'base64-js';
 import jpeg from 'jpeg-js';
 import RNFS from 'react-native-fs';
+import { nowMs, roundMs } from './perfTelemetry';
 import type {LetterboxMeta} from './sahiInference';
 
 export interface DecodedRgbaImage {
   data: Uint8Array;
   width: number;
   height: number;
+  decodeMs?: number;
 }
 
 export async function decodeImageRgbaForSahi(
   uri: string,
   maxDimension = 1280,
 ): Promise<DecodedRgbaImage> {
+  const t0 = nowMs();
   const resized = await ImageResizer.createResizedImage(
     uri,
     maxDimension,
@@ -37,6 +40,7 @@ export async function decodeImageRgbaForSahi(
       data: decoded.data,
       width: decoded.width,
       height: decoded.height,
+      decodeMs: roundMs(nowMs() - t0),
     };
   } finally {
     RNFS.unlink(path).catch(() => undefined);
@@ -48,7 +52,13 @@ export async function preprocessImage(
   size: number,
   isNHWC: boolean,
   padValue = 0,
-): Promise<{tensor: Float32Array; meta: LetterboxMeta}> {
+): Promise<{
+  tensor: Float32Array;
+  meta: LetterboxMeta;
+  decodeMs: number;
+  tensorPrepMs: number;
+}> {
+  const tDecode0 = nowMs();
   const resized = await ImageResizer.createResizedImage(
     uri, size, size, 'JPEG', 100, 0, undefined, false, 
     { mode: 'contain', onlyScaleDown: false }
@@ -59,7 +69,9 @@ export async function preprocessImage(
     
     // Pegamos a largura e altura REAIS da imagem após o 'contain'
     const { data, width, height } = jpeg.decode(toByteArray(b64), { useTArray: true, formatAsRGBA: true });
-    
+    const decodeMs = roundMs(nowMs() - tDecode0);
+
+    const tTensor0 = nowMs();
     const floatArray = new Float32Array(size * size * 3);
     if (padValue !== 0) {
       floatArray.fill(padValue);
@@ -94,8 +106,14 @@ export async function preprocessImage(
         }
       }
     }
+    const tensorPrepMs = roundMs(nowMs() - tTensor0);
     
-    return {tensor: floatArray, meta: {scale: 1, offsetX, offsetY, resizedW: width, resizedH: height}};
+    return {
+      tensor: floatArray,
+      meta: {scale: 1, offsetX, offsetY, resizedW: width, resizedH: height},
+      decodeMs,
+      tensorPrepMs,
+    };
   } finally {
     RNFS.unlink(resized.path).catch(() => undefined);
   }

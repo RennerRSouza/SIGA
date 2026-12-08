@@ -23,4 +23,6 @@ export interface Detection {
   guideFrom?: GuideAnchor[];
   /** Indica se o centro foi predito a partir de uma única junta usando o corredor do par de filas. */
   predictedCenter?: boolean;
+  /** Indica se o marcador foi adicionado manualmente pelo operador humano. */
+  manual?: boolean;
 }

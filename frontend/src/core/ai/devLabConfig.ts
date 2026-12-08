@@ -4,6 +4,7 @@ import type { MarkerLayoutMode } from './markerLayout';
 export type ModelKey = 'yolo26s' | 'yolo26n';
 export type AnalysisMethod = 'standard' | 'sahi';
 export type SahiMode = '2x2' | 'top3x2';
+export type InferenceExecutionMode = 'sync' | 'async';
 export type { MarkerLayoutMode };
 
 export interface SahiConfig {
@@ -24,6 +25,8 @@ export interface DevAnalysisOptions {
   enableRowFilter: boolean;
   enableScrewVerification: boolean;
   markerLayoutMode: MarkerLayoutMode;
+  /** Modo de execução TFLite: 'sync' (baseline runSync) ou 'async' (experimento run()). */
+  inferenceExecution?: InferenceExecutionMode;
 }
 
 export const MODEL_CATALOG: Record<

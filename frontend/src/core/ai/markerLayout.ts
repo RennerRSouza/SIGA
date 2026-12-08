@@ -10,6 +10,7 @@ export interface MarkerLayoutOptions {
   cameraPitch?: number | null;
   frame?: OrientationFrame;
   mode?: MarkerLayoutMode;
+  markerScale?: number;
 }
 
 export interface MarkerLayoutItem {
@@ -117,6 +118,13 @@ export function computeMarkerLayout(
 
   const scaleRatio = Math.max(200, Math.min(canvasWidth, canvasHeight)) / 400;
   const densityScale = detections.length > 110 ? 0.88 : detections.length > 65 ? 0.94 : 1.0;
+  const markerScale =
+    options.markerScale != null && Number.isFinite(options.markerScale) && options.markerScale > 0
+      ? options.markerScale
+      : 1;
+  const minPillPx = markerScale < 1 ? 5 : 9;
+  const minDotPx = markerScale < 1 ? 2 : 3;
+  const minLinePx = markerScale < 1 ? 0.75 : 1;
 
   const rawUTx = frame.uT.x * canvasWidth;
   const rawUTy = frame.uT.y * canvasHeight;
@@ -127,16 +135,23 @@ export function computeMarkerLayout(
     const objectX = det.box.x + det.box.width / 2;
     const objectY = det.box.y + det.box.height / 2;
     const baseFont = calcularTamanhoMarcadorProgressivo(objectY, options.cameraPitch);
-    const fontSizePx = Math.max(5.5, Number((baseFont * scaleRatio * densityScale).toFixed(1)));
+    const unscaledFont = Math.max(5.5, baseFont * scaleRatio * densityScale);
+    const fontSizePx = Math.max(
+      3,
+      Number((unscaledFont * markerScale).toFixed(1)),
+    );
     const digits = String(index + 1).length;
-    const pillHeightPx = Math.max(9, Math.round(fontSizePx * 1.18));
+    const pillHeightPx = Math.max(minPillPx, Math.round(fontSizePx * 1.18));
     const pillWidthPx = Math.max(pillHeightPx, Math.round(fontSizePx * (0.64 * digits + 0.54)));
-    const dotSizePx = Math.max(3, Math.round(fontSizePx * 0.34));
-    const lineThicknessPx = Math.max(1, Math.min(2.5, Number((fontSizePx / 7.5).toFixed(1))));
+    const dotSizePx = Math.max(minDotPx, Math.round(fontSizePx * 0.34));
+    const lineThicknessPx = Math.max(
+      minLinePx,
+      Math.min(3, Number((fontSizePx / 7.5).toFixed(1))),
+    );
 
     const hasGuide = Boolean(det.guideFrom && det.guideFrom.length > 0);
     const primaryAnchor = hasGuide ? det.guideFrom![0] : { x: det.box.x, y: det.box.y };
-    const isManual = det.label === 'manual';
+    const isManual = Boolean(det.manual) || det.label === 'manual';
 
     let corridorW = 0.1;
     if (det.label === 'table_joint') {

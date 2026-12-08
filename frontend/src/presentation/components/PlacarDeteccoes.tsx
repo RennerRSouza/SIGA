@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import {groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
-import {markerColor} from './DetectionMarkerLayer';
+import {buildMarkerColorMap, markerColor} from './DetectionMarkerLayer';
 
 type ContagemResultado = {
   porClasse: Record<string, number>;
@@ -13,19 +13,23 @@ type ContagemResultado = {
 
 interface PlacarProps {
   resultado: ContagemResultado | null;
+  colorMap?: ReadonlyMap<string, string>;
 }
 
-export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado }) => {
+export const PlacarDeteccoes: React.FC<PlacarProps> = ({ resultado, colorMap }) => {
   if (!resultado) return null;
+
+  const grouped = groupObjectCounts(resultado.porClasse);
+  const resolvedColorMap = colorMap ?? buildMarkerColorMap(grouped.map(([classe]) => classe));
 
   return (
     <View style={styles.container}>
       <Text style={styles.titulo}>Resultados Detalhados</Text>
       
-      {groupObjectCounts(resultado.porClasse).map(([classe, quantidade]) => (
+      {grouped.map(([classe, quantidade]) => (
         <View key={classe} style={styles.linhaClasse}>
           <View style={styles.classeComCor}>
-            <View style={[styles.corDot, {backgroundColor: markerColor(classe)}]} />
+            <View style={[styles.corDot, {backgroundColor: markerColor(classe, resolvedColorMap)}]} />
             <Text style={styles.textoClasse}>{objectDisplayName(classe)}</Text>
           </View>
           <Text style={styles.textoQuantidade}>{quantidade}</Text>

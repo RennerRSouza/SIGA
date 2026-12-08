@@ -11,16 +11,33 @@ import type {EditorClass, EditorTool} from '../../core/utils/detectionEditorStat
 import {detectionMaskOnImage, clampTransform, containImage, focalZoom, INITIAL_TRANSFORM} from '../../core/utils/imageCoordinates';
 import type {ImageTransform, Point, Size} from '../../core/utils/imageCoordinates';
 import {additionDisplayName, groupObjectCounts, objectDisplayName} from '../utils/objectCounts';
-import {DetectionMarkerLayer, markerColor} from './DetectionMarkerLayer';
+import {
+  buildMarkerColorMap,
+  DetectionMarkerLayer,
+  isManualDetection,
+  MANUAL_ACCENT_COLOR,
+  markerColor,
+} from './DetectionMarkerLayer';
+
+const MIN_MARKER_SCALE = 0.4;
+const MAX_MARKER_SCALE = 2.5;
+const MARKER_SCALE_STEP = 0.1;
 
 interface PhotoProps {
   uri: string;
   detections: Detection[];
-  cameraPitch?: number | null;
   frame?: OrientationFrame;
   layoutMode?: MarkerLayoutMode;
+  markerScale?: number;
+  colorMap?: ReadonlyMap<string, string>;
 }
-interface EditorProps extends PhotoProps {aiDetections: Detection[]; classes: EditorClass[]; onCancel: () => void; onSave: (detections: Detection[]) => void}
+interface EditorProps extends PhotoProps {
+  aiDetections: Detection[];
+  classes: EditorClass[];
+  onMarkerScaleChange?: (scale: number) => void;
+  onCancel: () => void;
+  onSave: (detections: Detection[]) => void;
+}
 
 function usePhotoSize(uri: string) {
   const [size, setSize] = useState<Size | null>(null);
@@ -37,18 +54,21 @@ function usePhotoSize(uri: string) {
 export function DetectionPreview({
   uri,
   detections,
-  cameraPitch,
   frame,
   layoutMode = 'zigzag',
+  markerScale = 1,
+  colorMap,
   showMarkers = true,
   photoRef,
   onPhotoLoad,
+  onMarkerLayoutMeasured,
   onOpen,
 }: PhotoProps & {
   onOpen: () => void;
   showMarkers?: boolean;
   photoRef?: React.Ref<React.ComponentRef<typeof View>>;
   onPhotoLoad?: () => void;
+  onMarkerLayoutMeasured?: (layoutMs: number) => void;
 }) {
   const {size} = usePhotoSize(uri);
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
@@ -60,7 +80,7 @@ export function DetectionPreview({
     {rect && rect.width > 0 && rect.height > 0 ? (
       <View ref={photoRef} collapsable={false} pointerEvents="none" style={[styles.imageLayer, rect]}>
         <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" onLoad={onPhotoLoad} />
-        {showMarkers && <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode} />}
+        {showMarkers && <DetectionMarkerLayer detections={detections} width={rect.width} height={rect.height} frame={frame} layoutMode={layoutMode} markerScale={markerScale} colorMap={colorMap} onLayoutMeasured={onMarkerLayoutMeasured} />}
       </View>
     ) : <Image source={{uri}} style={StyleSheet.absoluteFill} resizeMode="contain" />}
   </Pressable>;
@@ -76,9 +96,11 @@ export function DetectionEditor({
   uri,
   detections,
   aiDetections,
-  cameraPitch,
   frame,
   layoutMode = 'zigzag',
+  markerScale: markerScaleProp,
+  colorMap,
+  onMarkerScaleChange,
   classes,
   onCancel,
   onSave,
@@ -88,6 +110,27 @@ export function DetectionEditor({
   const [selected, setSelected] = useState<EditorClass | null>(null);
   const [query, setQuery] = useState('');
   const [hideDetected, setHideDetected] = useState(false);
+  const [localMarkerScale, setLocalMarkerScale] = useState(1);
+  const activeMarkerScale = markerScaleProp ?? localMarkerScale;
+  const activeColorMap = useMemo(
+    () =>
+      colorMap ??
+      buildMarkerColorMap([
+        ...detections.map(d => d.label),
+        ...history.present.map(d => d.label),
+        ...classes.map(c => c.label),
+      ]),
+    [colorMap, detections, history.present, classes],
+  );
+  const hasManualDetections = useMemo(
+    () => history.present.some(isManualDetection),
+    [history.present],
+  );
+  const updateMarkerScale = (next: number) => {
+    const clamped = Math.round(Math.min(MAX_MARKER_SCALE, Math.max(MIN_MARKER_SCALE, next)) * 10) / 10;
+    if (onMarkerScaleChange) onMarkerScaleChange(clamped);
+    else setLocalMarkerScale(clamped);
+  };
   const [viewport, setViewport] = useState<Size>({width: 0, height: 0});
   const {size, error} = usePhotoSize(uri);
   const rect = useMemo(() => size ? containImage(viewport, size) : null, [viewport, size]);
@@ -122,7 +165,7 @@ export function DetectionEditor({
   };
 
   const applyTap = (x: number, y: number, currentTransform: ImageTransform) => {
-    if (rect) dispatch({type: 'tap', tool, point: {x, y}, rect, transform: currentTransform, selectedClass: selected, cameraPitch, frame, layoutMode});
+    if (rect) dispatch({type: 'tap', tool, point: {x, y}, rect, transform: currentTransform, selectedClass: selected, frame, layoutMode, markerScale: activeMarkerScale});
   };
 
   const pinch = Gesture.Pinch().onStart(e => {
@@ -167,7 +210,7 @@ export function DetectionEditor({
               {hideDetected && masks.map(({index, box}) => (
                 <View key={index} style={[styles.detectionMask, {left: box.x, top: box.y, width: box.width, height: box.height}]} />
               ))}
-              <DetectionMarkerLayer detections={history.present} width={rect.width} height={rect.height} cameraPitch={cameraPitch} frame={frame} layoutMode={layoutMode}/>
+              <DetectionMarkerLayer detections={history.present} width={rect.width} height={rect.height} frame={frame} layoutMode={layoutMode} markerScale={activeMarkerScale} colorMap={activeColorMap}/>
             </Animated.View> : <View style={styles.loading}>{error ? <Text style={styles.white}>Não foi possível abrir a imagem.</Text> : <ActivityIndicator color="#fff"/>}</View>}
           </View>
         </GestureDetector>
@@ -177,13 +220,51 @@ export function DetectionEditor({
             value={query} onChangeText={setQuery} />}
           {tool === 'add' && <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
             {visibleClasses.map(cls => <Pressable key={cls.label} accessibilityRole="button" accessibilityState={{selected: selected?.label === cls.label}} accessibilityLabel={`Adicionar ${className(cls)}`} onPress={() => setSelected(cls)} style={[styles.classChip, selected?.label === cls.label && styles.toolActive]}>
-              <View style={[styles.dot, {backgroundColor: markerColor(cls.label)}]}/><Text style={styles.white}>{className(cls)}</Text>
+              <View style={[styles.dot, {backgroundColor: markerColor(cls.label, activeColorMap)}]}/><Text style={styles.white}>{className(cls)}</Text>
             </Pressable>)}
             {!visibleClasses.length && <Text style={styles.white}>Nenhuma classe encontrada.</Text>}
           </ScrollView>}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
-            {scoreboard.map(([label, count]) => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label)}]}/><Text style={styles.white}>{objectDisplayName(label)}: {count}</Text></View>)}
+            {scoreboard.map(([label, count]) => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label, activeColorMap)}]}/><Text style={styles.white}>{objectDisplayName(label)}: {count}</Text></View>)}
+            {(hasManualDetections || tool === 'add') && (
+              <View style={styles.classChip}>
+                <View style={styles.manualLegendRing}>
+                  <View style={styles.manualLegendCore} />
+                </View>
+                <Text style={styles.white}>Manual (cor + fúcsia)</Text>
+              </View>
+            )}
           </ScrollView>
+          <View style={styles.sizeBar}>
+            <Text style={styles.sizeLabel}>Marcadores</Text>
+            <View style={styles.sizeActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Diminuir tamanho dos marcadores e números"
+                accessibilityState={{disabled: activeMarkerScale <= MIN_MARKER_SCALE}}
+                disabled={activeMarkerScale <= MIN_MARKER_SCALE}
+                onPress={() => updateMarkerScale(activeMarkerScale - MARKER_SCALE_STEP)}
+                style={[styles.sizeBtn, activeMarkerScale <= MIN_MARKER_SCALE && styles.disabled]}>
+                <Text style={styles.sizeBtnText}>A−</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Redefinir tamanho dos marcadores"
+                onPress={() => updateMarkerScale(1)}
+                style={styles.sizeValueBtn}>
+                <Text style={styles.sizeValueText}>{Math.round(activeMarkerScale * 100)}%</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Aumentar tamanho dos marcadores e números"
+                accessibilityState={{disabled: activeMarkerScale >= MAX_MARKER_SCALE}}
+                disabled={activeMarkerScale >= MAX_MARKER_SCALE}
+                onPress={() => updateMarkerScale(activeMarkerScale + MARKER_SCALE_STEP)}
+                style={[styles.sizeBtn, activeMarkerScale >= MAX_MARKER_SCALE && styles.disabled]}>
+                <Text style={styles.sizeBtnText}>A+</Text>
+              </Pressable>
+            </View>
+          </View>
           <View style={styles.toolbar}>
             <ToolButton glyph="✋" label="Navegar" active={tool === 'navigate'} onPress={() => setTool('navigate')}/>
             <ToolButton glyph="⌫" label="Excluir detecção" active={tool === 'remove'} onPress={() => setTool('remove')}/>
@@ -217,7 +298,16 @@ const styles = StyleSheet.create({
   classContent: {padding: 5, gap: 6},
   classChip: {flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, borderRadius: 9},
   dot: {width: 8, height: 8, borderRadius: 4},
+  manualLegendRing: {width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: MANUAL_ACCENT_COLOR, alignItems: 'center', justifyContent: 'center'},
+  manualLegendCore: {width: 5, height: 5, borderRadius: 2.5, backgroundColor: '#fff'},
   toolbar: {flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.78)', borderRadius: 14, padding: 4},
+  sizeBar: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.78)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4},
+  sizeLabel: {color: '#cbd5e1', fontSize: 13, fontWeight: '600'},
+  sizeActions: {flexDirection: 'row', alignItems: 'center', gap: 6},
+  sizeBtn: {minWidth: 40, minHeight: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.12)', paddingHorizontal: 8},
+  sizeBtnText: {color: '#fff', fontSize: 15, fontWeight: '700'},
+  sizeValueBtn: {minWidth: 50, minHeight: 34, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6},
+  sizeValueText: {color: '#fff', fontSize: 13, fontWeight: '700'},
   tool: {minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: 'transparent'},
   toolActive: {backgroundColor: 'rgba(13,110,253,0.45)', borderWidth: 1, borderColor: '#60a5fa'},
   disabled: {opacity: 0.3},

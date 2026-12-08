@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - feat/demo-release
+      - qa/ep08-android
       - main
     paths:
       - 'frontend/**'
@@ -28,8 +29,26 @@ jobs:
       id-token: write
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (with Git LFS)
         uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verify TFLite models (Git LFS)
+        working-directory: frontend
+        run: |
+          for model in assets/models/yolo.tflite assets/models/yolo26n.tflite; do
+            if [ ! -f "$model" ]; then
+              echo "::error::$model ausente no checkout"
+              exit 1
+            fi
+            SIZE=$(wc -c < "$model")
+            echo "$model: $SIZE bytes"
+            if [ "$SIZE" -lt 1000000 ]; then
+              echo "::error::$model parece um ponteiro do Git LFS ($SIZE bytes), não o modelo real"
+              exit 1
+            fi
+          done
 
       - name: Authenticate to Google Cloud (Workload Identity Federation)
         id: auth
@@ -64,6 +83,16 @@ jobs:
         run: |
           npx tsc --noEmit
           npx jest --no-cache
+
+      - name: Decode google-services.json
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "::error::Secret GOOGLE_SERVICES_JSON_BASE64 não configurado no repositório."
+            exit 1
+          fi
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > frontend/android/app/google-services.json
 
       - name: Make gradlew executable
         run: chmod +x frontend/android/gradlew

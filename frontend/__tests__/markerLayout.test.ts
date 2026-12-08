@@ -303,4 +303,44 @@ describe('markerLayout (v3.2: micro-split simétrico apenas em trechos ilegívei
     expect(layout[0].badgeX).toBeCloseTo(0.5, 4);
     expect(layout[0].badgeY).toBeCloseTo(0.5, 4);
   });
+
+  it('permite reduzir e aumentar marcadores via markerScale para fotos panorâmicas com ~200 objetos', () => {
+    const denseWide: Detection[] = Array.from({ length: 200 }, (_, i) => ({
+      box: {
+        x: (i % 40) * 0.024 + 0.01,
+        y: Math.floor(i / 40) * 0.16 + 0.1,
+        width: 0.015,
+        height: 0.05,
+      },
+      score: 0.9,
+      classId: 3,
+      label: 'table_joint',
+    }));
+
+    const base = computeMarkerLayout(denseWide, {
+      canvasWidth: 360,
+      canvasHeight: 140,
+      mode: 'zigzag',
+      markerScale: 1,
+    });
+    const smaller = computeMarkerLayout(denseWide, {
+      canvasWidth: 360,
+      canvasHeight: 140,
+      mode: 'zigzag',
+      markerScale: 0.4,
+    });
+    const larger = computeMarkerLayout(denseWide, {
+      canvasWidth: 360,
+      canvasHeight: 140,
+      mode: 'zigzag',
+      markerScale: 2.0,
+    });
+
+    expect(smaller[0].fontSizePx).toBeLessThan(base[0].fontSizePx);
+    expect(smaller[0].pillHeightPx).toBeLessThan(base[0].pillHeightPx);
+    expect(smaller[0].dotSizePx).toBeLessThanOrEqual(base[0].dotSizePx);
+    expect(larger[0].fontSizePx).toBeGreaterThan(base[0].fontSizePx);
+    expect(larger[0].pillWidthPx).toBeGreaterThan(base[0].pillWidthPx);
+    expect(larger[0].pillHeightPx).toBeGreaterThan(base[0].pillHeightPx);
+  });
 });

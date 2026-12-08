@@ -111,3 +111,23 @@ jest.mock('react-native-reanimated', () => {
     runOnJS: jest.fn(fn => fn),
   };
 });
+
+jest.mock('@react-native-firebase/app', () => ({
+  getApp: jest.fn(() => ({})),
+  getApps: jest.fn(() => [{}]),
+}));
+
+jest.mock('@react-native-firebase/crashlytics', () => ({
+  getCrashlytics: jest.fn(() => ({})),
+  log: jest.fn(),
+  recordError: jest.fn(),
+  crash: jest.fn(),
+  setUserId: jest.fn().mockResolvedValue(null),
+  setAttribute: jest.fn().mockResolvedValue(null),
+  setAttributes: jest.fn().mockResolvedValue(null),
+  setCrashlyticsCollectionEnabled: jest.fn().mockResolvedValue(null),
+  checkForUnsentReports: jest.fn().mockResolvedValue(false),
+  deleteUnsentReports: jest.fn().mockResolvedValue(undefined),
+  didCrashOnPreviousExecution: jest.fn().mockResolvedValue(false),
+  sendUnsentReports: jest.fn(),
+}));

@@ -9,7 +9,7 @@ export type EditorTool = 'navigate' | 'remove' | 'add';
 export interface EditorClass {classId: number; label: string; name?: string}
 export interface EditorHistory {past: readonly Detection[][]; present: Detection[]; future: readonly Detection[][]}
 export type EditorAction = {type: 'replace'; detections: Detection[]} | {type: 'undo'} | {type: 'redo'} |
-  {type: 'tap'; tool: EditorTool; point: Point; rect: ImageRect; transform: ImageTransform; selectedClass: EditorClass | null; cameraPitch?: number | null; frame?: OrientationFrame; layoutMode?: MarkerLayoutMode};
+  {type: 'tap'; tool: EditorTool; point: Point; rect: ImageRect; transform: ImageTransform; selectedClass: EditorClass | null; cameraPitch?: number | null; frame?: OrientationFrame; layoutMode?: MarkerLayoutMode; markerScale?: number};
 export type ClassCounts = Record<string, number>;
 
 export function createEditorHistory(detections: readonly Detection[]): EditorHistory {
@@ -31,6 +31,7 @@ export function editorReducer(state: EditorHistory, action: EditorAction): Edito
           action.cameraPitch,
           action.frame,
           action.layoutMode,
+          action.markerScale,
         ),
       });
     case 'replace':
@@ -74,7 +75,7 @@ export function makeManualDetection(point: Point, cls: EditorClass): Detection {
   const halfW = Math.min(0.01, x, 1 - x);
   const halfH = Math.min(0.01, y, 1 - y);
   return {box: {x: x - halfW, y: y - halfH, width: 2 * halfW, height: 2 * halfH}, score: 1,
-    classId: cls.classId, label: cls.label};
+    classId: cls.classId, label: cls.label, manual: true};
 }
 
 /** Only a deliberate tap in an explicit editing mode can mutate the detection list. */
@@ -88,6 +89,7 @@ export function editAtPoint(
   cameraPitch?: number | null,
   frame?: OrientationFrame,
   layoutMode: MarkerLayoutMode = 'zigzag',
+  markerScale = 1,
 ): Detection[] {
   if (tool === 'navigate') return detections;
   const normalized = viewportToImage(point, rect, transform);
@@ -104,6 +106,7 @@ export function editAtPoint(
           cameraPitch,
           frame,
           mode: layoutMode,
+          markerScale,
         })
       : [];
   // Pílulas sobrepostas são pintadas em ordem crescente; testa primeiro nas coordenadas visuais reais.
@@ -112,8 +115,8 @@ export function editAtPoint(
     const normX = item ? item.badgeX : detections[i].box.x + detections[i].box.width / 2;
     const normY = item ? item.badgeY : detections[i].box.y + detections[i].box.height / 2;
     const center = imageToViewport({x: normX, y: normY}, rect, transform);
-    const badgeW = item ? item.pillWidthPx : markerBadge(normY, i + 1, cameraPitch).width;
-    const badgeH = item ? item.pillHeightPx : markerBadge(normY, i + 1, cameraPitch).height;
+    const badgeW = item ? item.pillWidthPx : markerBadge(normY, i + 1, cameraPitch, markerScale).width;
+    const badgeH = item ? item.pillHeightPx : markerBadge(normY, i + 1, cameraPitch, markerScale).height;
     const dx = Math.abs(point.x - center.x) / transform.scale;
     const dy = Math.abs(point.y - center.y) / transform.scale;
     const radius = badgeH / 2;
@@ -134,8 +137,9 @@ export function editAtPoint(
   return closest < 0 ? detections : detections.filter((_, i) => i !== closest);
 }
 
-export function markerBadge(centerY: number, number: number, cameraPitch?: number | null) {
-  const fontSize = calcularTamanhoMarcadorProgressivo(centerY, cameraPitch);
+export function markerBadge(centerY: number, number: number, cameraPitch?: number | null, markerScale = 1) {
+  const scale = Number.isFinite(markerScale) && markerScale > 0 ? markerScale : 1;
+  const fontSize = Math.max(scale < 1 ? 3 : 5, calcularTamanhoMarcadorProgressivo(centerY, cameraPitch) * scale);
   return {
     fontSize,
     height: Math.round(fontSize * 1.15),

@@ -1,5 +1,5 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +14,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {captureRef, releaseCapture} from 'react-native-view-shot';
 import { useDevAnalysisOptions } from '../../core/ai/devLabConfig';
 import {ANALYSIS_OBJECTS, AnalysisObject, companyAnalysisObjects, filtrarObjetos} from '../../core/ai/analysisCatalog';
+import {finalizePerfReportWithMarkers, nowMs} from '../../core/ai/perfTelemetry';
 import { container } from '../../core/di/container';
 import { theme } from '../../core/theme';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../../data/datasources/AppConfigDataSource';
 import { AnalysisOptionsBar } from '../components/AnalysisOptionsBar';
 import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
+import { buildMarkerColorMap } from '../components/DetectionMarkerLayer';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
@@ -31,10 +33,11 @@ import {DENSITY_LABELS, MODEL_LABELS} from '../utils/analysisLabels';
 type Props = NativeStackScreenProps<RootStackParamList, 'Resultado'>;
 
 export function ResultScreen({ route, navigation }: Props) {
-  const { imageUri, imagemRecebidaEm, cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
+  const { imageUri, imagemRecebidaEm, cameraRoll, latitude, longitude, endereco, tarefa } = route.params;
   const [devOptions] = useDevAnalysisOptions();
   const [editorOpen, setEditorOpen] = useState(false);
   const [showMarkers, setShowMarkers] = useState(true);
+  const [markerScale, setMarkerScale] = useState(1);
   const photoRef = useRef<React.ComponentRef<typeof View>>(null);
   const [loadedPhoto, setLoadedPhoto] = useState<string | null>(null);
   const capturing = useRef(false);
@@ -80,8 +83,59 @@ export function ResultScreen({ route, navigation }: Props) {
     detections,
     aplicarDeteccoes,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, cameraPitch, objetosConfirmados, escopo, quantidades);
+  } = useContagemFlow(imageUri, undefined, objetosConfirmados, escopo, quantidades);
 
+  const markerColorMap = useMemo(() => {
+    const selectedLabels = (objetosConfirmados ?? []).map(item =>
+      item.modelo === 'yolo' ? item.rotulo : item.codigo,
+    );
+    const resultLabels = state.status === 'done' ? Object.keys(state.resultado.porClasse) : [];
+    const catalogLabels = (catalogo ?? []).map(item =>
+      item.modelo === 'yolo' ? item.rotulo : item.codigo,
+    );
+    return buildMarkerColorMap([
+      ...selectedLabels,
+      ...resultLabels,
+      ...detections.map(d => d.label),
+      ...catalogLabels,
+    ]);
+  }, [objetosConfirmados, state, detections, catalogo]);
+
+  const lastMarkerLayoutMsRef = useRef(0);
+  const finalizedRunIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (state.status !== 'done' || !state.resultado.perf) return;
+    const perf = state.resultado.perf;
+    if (finalizedRunIdRef.current === perf.runId) return;
+
+    const tRender0 = nowMs();
+    let cancelled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (cancelled || finalizedRunIdRef.current === perf.runId) return;
+      finalizedRunIdRef.current = perf.runId;
+      finalizePerfReportWithMarkers(perf, lastMarkerLayoutMsRef.current, nowMs() - tRender0);
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(finish);
+      });
+    } else {
+      fallbackTimer = setTimeout(finish, 0);
+    }
+
+    return () => {
+      cancelled = true;
+      if (raf1 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf1);
+      if (raf2 !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf2);
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    };
+  }, [state]);
 
   const alternarObjeto = (item: AnalysisObject) => {
     setSelecionados(prev =>
@@ -126,7 +180,7 @@ export function ResultScreen({ route, navigation }: Props) {
     let captured: string | undefined;
     try {
       if (detections.length > 0) captured = await captureRef(photo, {format: 'jpg', quality: 0.9, result: 'tmpfile'});
-      await salvar(cameraPitch, cameraRoll, latitude, longitude, endereco, tarefa, captured, imagemRecebidaEm);
+      await salvar(null, cameraRoll, latitude, longitude, endereco, tarefa, captured, imagemRecebidaEm);
       const syncRes = container.repo.ultimoResultadoSync;
       if (syncRes && !syncRes.sucesso) {
         const detalhe =
@@ -275,12 +329,16 @@ export function ResultScreen({ route, navigation }: Props) {
           <DetectionPreview
             uri={imageUri}
             detections={detections}
-            cameraPitch={cameraPitch}
             frame={resultado.frame}
             layoutMode={devOptions.markerLayoutMode}
+            markerScale={markerScale}
+            colorMap={markerColorMap}
             showMarkers={showMarkers}
             photoRef={photoRef}
             onPhotoLoad={() => setLoadedPhoto(imageUri)}
+            onMarkerLayoutMeasured={ms => {
+              lastMarkerLayoutMsRef.current = ms;
+            }}
             onOpen={() => setEditorOpen(true)}
           />
         </View>
@@ -296,9 +354,11 @@ export function ResultScreen({ route, navigation }: Props) {
             uri={imageUri}
             detections={detections}
             aiDetections={resultado.detections}
-            cameraPitch={cameraPitch}
             frame={resultado.frame}
             layoutMode={devOptions.markerLayoutMode}
+            markerScale={markerScale}
+            colorMap={markerColorMap}
+            onMarkerScaleChange={setMarkerScale}
             classes={classesEditor}
             onCancel={() => setEditorOpen(false)}
             onSave={next => {
@@ -370,6 +430,7 @@ export function ResultScreen({ route, navigation }: Props) {
           disabled={saving}
         />
         <PlacarDeteccoes
+          colorMap={markerColorMap}
           resultado={{
             ...resultado,
             total: confirmado,

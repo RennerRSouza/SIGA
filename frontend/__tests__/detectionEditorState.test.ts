@@ -1,5 +1,5 @@
 import {boxOnImage, containImage, clampTransform, detectionMaskOnImage, focalZoom, imageToViewport, viewportToImage, INITIAL_TRANSFORM} from '../src/core/utils/imageCoordinates';
-import {countByClass, createEditorHistory, divergenceByClass, editAtPoint, editorReducer, maxDivergence, totalOf} from '../src/core/utils/detectionEditorState';
+import {countByClass, createEditorHistory, divergenceByClass, editAtPoint, editorReducer, markerBadge, maxDivergence, totalOf} from '../src/core/utils/detectionEditorState';
 import {computeMarkerLayout} from '../src/core/ai/markerLayout';
 import type {Detection} from '../src/domain/entities/Detection';
 
@@ -131,5 +131,15 @@ describe('editor de deteccoes', () => {
     const updated = editAtPoint(denseStack, 'remove', tapPt, portraitRect, INITIAL_TRANSFORM, null, 75, undefined, 'zigzag');
     expect(updated).toHaveLength(9);
     expect(updated).not.toContain(denseStack[targetItem.index]);
+  });
+
+  it('usa markerScale no hit-test de remoção ao aumentar o marcador', () => {
+    const center = imageToViewport({x: 0.4, y: 0.5}, rect, INITIAL_TRANSFORM);
+    const defaultSize = markerBadge(0.5, 1, null, 1);
+    const enlargedSize = markerBadge(0.5, 1, null, 2.2);
+    expect(enlargedSize.width).toBeGreaterThan(defaultSize.width);
+    expect(
+      editAtPoint([table], 'remove', {x: center.x + enlargedSize.width * 0.4, y: center.y}, rect, INITIAL_TRANSFORM, null, null, undefined, 'zigzag', 2.2),
+    ).toEqual([]);
   });
 });
