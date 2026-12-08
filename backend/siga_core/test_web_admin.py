@@ -568,10 +568,16 @@ class WebAdminFlowTests(TestCase):
             empresa=order.empresa, solicitacao=order, aceita_por=self.operator, aceita_em=now,
             tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
         )
+        import base64
+        tiny_gif = base64.b64encode(
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
+            b'\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00'
+            b'\x00\x02\x02D\x01\x00;'
+        ).decode('ascii')
         data = {
             'id': str(uuid4()), 'tarefa_id': str(task.pk), 'etapa_locacao': 'DEVOLUCAO',
             'data_hora_inicio': now.isoformat(), 'data_hora_fim': now.isoformat(),
-            'itens': [{'classe_codigo': 'gradil', 'qtd_detectada_ia': 2, 'qtd_confirmada_humano': 2}],
+            'itens': [{'classe_codigo': 'gradil', 'qtd_detectada_ia': 2, 'qtd_confirmada_humano': 2, 'foto_base64': tiny_gif}],
         }
         url = reverse('api_sincronizar')
         api = APIClient()
@@ -1283,3 +1289,154 @@ class WebAdminFlowTests(TestCase):
         }, format='json')
         self.assertEqual(r_ok.status_code, 201)
         self.assertEqual(r_ok.data['status'], Inventario.StatusAuditoria.EM_ANALISE)
+
+    def test_standalone_task_sync_and_optional_task_pagination(self):
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        tasks = [
+            NotificacaoInterna.objects.create(
+                empresa=company, criada_por=self.manager, destinatario=self.operator,
+                tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+                titulo=f'Avulsa {i}', mensagem='Conferir pilha no galpão.',
+            )
+            for i in range(3)
+        ]
+        api = APIClient()
+        api.force_authenticate(self.operator)
+
+        # Lista completa por padrao (compatibilidade) e paginada opcional via ?page & ?page_size
+        full = api.get(reverse('api_tarefas'))
+        self.assertEqual(full.status_code, 200)
+        self.assertIsInstance(full.data, list)
+        self.assertGreaterEqual(len(full.data), 3)
+
+        paged = api.get(reverse('api_tarefas') + '?page=1&page_size=2')
+        self.assertEqual(paged.status_code, 200)
+        self.assertEqual(len(paged.data['results']), 2)
+        self.assertEqual(paged.data['page'], 1)
+        self.assertEqual(paged.data['page_size'], 2)
+        self.assertTrue(paged.data['has_next'])
+
+        # Aceitar tarefa avulsa e enviar inventario sem etapa_locacao
+        avulsa = tasks[0]
+        self.assertEqual(api.post(reverse('api_tarefa_aceitar', args=[avulsa.pk])).status_code, 200)
+        now = timezone.now().isoformat()
+        inv_id = str(uuid4())
+        resp = api.post(reverse('api_sincronizar'), {
+            'id': inv_id, 'tarefa_id': str(avulsa.pk),
+            'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 5, 'qtd_confirmada_humano': 5}],
+        }, format='json')
+        self.assertEqual(resp.status_code, 201)
+        inv = Inventario.objects.get(pk=inv_id)
+        self.assertEqual(inv.tarefa_id, avulsa.pk)
+        self.assertIsNone(inv.solicitacao_id)
+        self.assertEqual(inv.etapa_locacao, '')
+
+        # Segundo envio diferente para a mesma tarefa avulsa ativa -> 409
+        dup = api.post(reverse('api_sincronizar'), {
+            'id': str(uuid4()), 'tarefa_id': str(avulsa.pk),
+            'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 5, 'qtd_confirmada_humano': 5}],
+        }, format='json')
+        self.assertEqual(dup.status_code, 409)
+
+    def test_order_stage_sync_requires_valid_photo_evidence(self):
+        import base64
+
+        company = self.manager.empresa
+        asset = self.inventory.itens.get().classe_ativo
+        today = timezone.localdate()
+        order = SolicitacaoInteresse.objects.create(
+            empresa=company, nome_solicitante='Foto Obrigatoria',
+            data_inicio_evento=today, data_fim_evento=today + timedelta(days=1),
+            status=SolicitacaoInteresse.StatusEsteira.VIABILIDADE_APROVADA,
+        )
+        ItemSolicitacaoInteresse.objects.create(solicitacao=order, classe_ativo=asset, quantidade_solicitada=4)
+        task = NotificacaoInterna.objects.create(
+            empresa=company, criada_por=self.manager, destinatario=self.operator,
+            solicitacao=order, tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
+            titulo='Entrega Foto', mensagem='Enviar foto da entrega.',
+        )
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        self.assertEqual(api.post(reverse('api_tarefa_aceitar', args=[task.pk])).status_code, 200)
+
+        now = timezone.now().isoformat()
+        # Sem foto -> 422 recuperavel sem gravar inventario
+        sem_foto_id = str(uuid4())
+        r_no_photo = api.post(reverse('api_sincronizar'), {
+            'id': sem_foto_id, 'tarefa_id': str(task.pk), 'etapa_locacao': 'ENTREGA',
+            'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 4, 'qtd_confirmada_humano': 4}],
+        }, format='json')
+        self.assertEqual(r_no_photo.status_code, 422)
+        self.assertIn('foto', r_no_photo.data['detalhes'])
+        self.assertFalse(Inventario.objects.filter(pk=sem_foto_id).exists())
+
+        # Com foto valida -> 201
+        tiny_gif = (
+            b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
+            b'\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00'
+            b'\x00\x02\x02D\x01\x00;'
+        )
+        com_foto_id = str(uuid4())
+        r_ok = api.post(reverse('api_sincronizar'), {
+            'id': com_foto_id, 'tarefa_id': str(task.pk), 'etapa_locacao': 'ENTREGA',
+            'data_hora_inicio': now, 'data_hora_fim': now,
+            'itens': [{
+                'classe_codigo': asset.codigo_yolo, 'qtd_detectada_ia': 4, 'qtd_confirmada_humano': 4,
+                'foto_base64': base64.b64encode(tiny_gif).decode('ascii'),
+            }],
+        }, format='json')
+        self.assertEqual(r_ok.status_code, 201)
+        saved_item = ItemInventario.objects.get(inventario_id=com_foto_id)
+        if saved_item.foto:
+            saved_item.foto.delete(save=False)
+
+    def test_offline_capture_under_previous_rule_version_accepted_as_divergente(self):
+        from datetime import datetime
+
+        RegraOperacionalMobile.objects.create(
+            empresa=self.manager.empresa,
+            tipo_operador_alvo='FUNCIONARIO',
+            tolerancia_erro_ia_pct=5,
+            limite_edicao_manual_pct=10,
+            limite_horario_ativo=True,
+            horario_inicio=time(8, 0),
+            horario_fim=time(9, 0),
+            versao=3,
+        )
+        asset = self.inventory.itens.get().classe_ativo
+        api = APIClient()
+        api.force_authenticate(self.operator)
+        tz = timezone.get_current_timezone()
+        fora_dt = datetime(2026, 12, 8, 12, 0, tzinfo=tz).isoformat()
+
+        # Captura feita offline sob regra v2 (hoje vigente e v3): fora da janela 08-09 e ajuste 20% (>10%)
+        inv_id = str(uuid4())
+        body = {
+            'id': inv_id, 'regra_versao': 2,
+            'data_hora_inicio': fora_dt, 'data_hora_fim': fora_dt,
+            'itens': [{
+                'classe_codigo': asset.codigo_yolo,
+                'qtd_detectada_ia': 10,
+                'qtd_confirmada_humano': 12,
+                'justificativa': 'Contagem feita offline antes da mudança da regra.',
+            }],
+        }
+        r_old = api.post(reverse('api_sincronizar'), body, format='json')
+        self.assertEqual(r_old.status_code, 201)
+        self.assertEqual(r_old.data['status'], Inventario.StatusAuditoria.DIVERGENTE)
+        inv = Inventario.objects.get(pk=inv_id)
+        self.assertEqual(inv.regra_snapshot['versao'], 3)
+        self.assertEqual(inv.regra_snapshot['regra_versao_captura'], 2)
+        self.assertTrue(inv.regra_snapshot['regra_alterada_apos_captura'])
+        self.assertEqual(
+            inv.regra_snapshot['motivos_divergencia_regra'],
+            ['horario_operacional', 'limite_operacional'],
+        )
+
+        # Mesma captura declarando regra vigente v3 -> bloqueio estrito 422
+        body_v3 = {**body, 'id': str(uuid4()), 'regra_versao': 3}
+        self.assertEqual(api.post(reverse('api_sincronizar'), body_v3, format='json').status_code, 422)

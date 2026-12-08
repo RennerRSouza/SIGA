@@ -88,12 +88,13 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
     itens = ItemInventarioSyncSerializer(many=True)
     id = serializers.UUIDField()  # Gerado no celular para idempotência
     tarefa_id = serializers.UUIDField(required=False)
+    regra_versao = serializers.IntegerField(required=False, min_value=1, write_only=True)
 
     class Meta:
         model = Inventario
         fields = [
             'id', 'data_hora_inicio', 'data_hora_fim',
-            'lat_long', 'itens', 'tarefa_id', 'etapa_locacao',
+            'lat_long', 'itens', 'tarefa_id', 'etapa_locacao', 'regra_versao',
         ]
 
     def validate(self, attrs):
@@ -106,8 +107,8 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         empresa = usuario.empresa
         if not empresa:
             raise serializers.ValidationError("Usuário não está vinculado a nenhuma Empresa.")
-        if bool(attrs.get('tarefa_id')) != bool(attrs.get('etapa_locacao')):
-            raise serializers.ValidationError({'tarefa_id': 'Informe a tarefa e a etapa juntas.'})
+        if attrs.get('etapa_locacao') and not attrs.get('tarefa_id'):
+            raise serializers.ValidationError({'tarefa_id': 'Informe a tarefa ao enviar uma etapa de locação.'})
 
         inicio = attrs.get('data_hora_inicio')
         fim = attrs.get('data_hora_fim')
@@ -123,15 +124,25 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
             tipo_operador_alvo=tipo_alvo
         ).first()
 
+        regra_versao_captura = attrs.pop('regra_versao', None)
+        versao_vigente = regra.versao if regra else 1
+        captura_sob_regra_antiga = (
+            regra_versao_captura is not None and regra_versao_captura != versao_vigente
+        )
+        motivos_divergencia_regra = []
+
         if regra and regra.limite_horario_ativo and regra.horario_inicio and regra.horario_fim and fim:
             if not dentro_janela_horario(fim, regra.horario_inicio, regra.horario_fim):
-                raise serializers.ValidationError({
-                    'horario_operacional': (
-                        f"Captura registrada fora do horário permitido "
-                        f"({regra.horario_inicio.strftime('%H:%M')}–{regra.horario_fim.strftime('%H:%M')}). "
-                        f"Aguarde a janela operacional ou solicite ajuste da regra ao gestor."
-                    )
-                })
+                if captura_sob_regra_antiga:
+                    motivos_divergencia_regra.append('horario_operacional')
+                else:
+                    raise serializers.ValidationError({
+                        'horario_operacional': (
+                            f"Captura registrada fora do horário permitido "
+                            f"({regra.horario_inicio.strftime('%H:%M')}–{regra.horario_fim.strftime('%H:%M')}). "
+                            f"Aguarde a janela operacional ou solicite ajuste da regra ao gestor."
+                        )
+                    })
 
         tolerancia_ia = regra.tolerancia_erro_ia_pct if regra else Decimal('10.0')
         limite_edicao = regra.limite_edicao_manual_pct if regra else (
@@ -143,6 +154,13 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
         itens_data = attrs.get('itens', [])
         if not itens_data:
             raise serializers.ValidationError("O lote de inventário deve conter ao menos um item.")
+
+        etapa_locacao = attrs.get('etapa_locacao')
+        if etapa_locacao in (Inventario.EtapaLocacao.ENTREGA, Inventario.EtapaLocacao.DEVOLUCAO):
+            if not any(item.get('foto') for item in itens_data):
+                raise serializers.ValidationError({
+                    'foto': 'Foto de evidência obrigatória para lotes de entrega e retirada.'
+                })
 
         for item in itens_data:
             codigo = (item.get('classe_codigo') or '').strip()
@@ -194,13 +212,19 @@ class InventarioSyncSerializer(serializers.ModelSerializer):
 
             # 2. Checagem de limite operacional do perfil (bloqueio por extrapolar margem)
             if divergencia_pct > limite_edicao:
-                raise serializers.ValidationError({
-                    "limite_operacional": (
-                        f"A alteração manual de {divergencia_pct:.1f}% em '{classe_ativo.nome_classe}' "
-                        f"excede o limite de {limite_edicao}% configurado para operadores do tipo {usuario.get_tipo_operador_display()}."
-                    )
-                })
+                if captura_sob_regra_antiga:
+                    motivos_divergencia_regra.append('limite_operacional')
+                else:
+                    raise serializers.ValidationError({
+                        "limite_operacional": (
+                            f"A alteração manual de {divergencia_pct:.1f}% em '{classe_ativo.nome_classe}' "
+                            f"excede o limite de {limite_edicao}% configurado para operadores do tipo {usuario.get_tipo_operador_display()}."
+                        )
+                    })
 
         attrs['_regra_aplicada'] = regra
         attrs['_empresa'] = empresa
+        attrs['_regra_versao_captura'] = regra_versao_captura
+        attrs['_regra_alterada'] = captura_sob_regra_antiga
+        attrs['_motivos_divergencia_regra'] = motivos_divergencia_regra
         return attrs

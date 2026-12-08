@@ -322,33 +322,49 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                     pk=tarefa_id, empresa=empresa, aceita_por=request.user, aceita_em__isnull=False,
                     tipo=NotificacaoInterna.TipoNotificacao.TAREFA_OPERACIONAL,
                 )
-                pedido = SolicitacaoInteresse.objects.select_for_update().filter(
-                    pk=tarefa.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
-                ).first()
                 existing = Inventario.objects.filter(pk=inventario_id).first()
                 if existing:
                     return self.resposta_reenvio(existing, request.user)
-                if pedido is None:
-                    return Response({
-                        'error': 'O pedido desta tarefa não está mais disponível para envio.',
-                        'codigo': 'PEDIDO_INDISPONIVEL',
-                    }, status=409)
-                etapas = list(pedido.inventarios_locacao.exclude(
-                    status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
-                ).values_list('etapa_locacao', 'status_auditoria'))
-                if etapa == Inventario.EtapaLocacao.ENTREGA:
-                    if any(fase == etapa for fase, _ in etapas):
-                        return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
-                elif etapa == Inventario.EtapaLocacao.DEVOLUCAO:
-                    if (Inventario.EtapaLocacao.ENTREGA, Inventario.StatusAuditoria.APROVADO) not in etapas:
-                        return Response({'error': 'A entrega precisa ser aprovada antes da retirada.'}, status=409)
-                    if any(
-                        fase == etapa and st in (Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE)
-                        for fase, st in etapas
-                    ):
-                        return Response({'error': 'Já existe inventário de retirada em análise.'}, status=409)
-                    if not order_field_balance(pedido):
-                        return Response({'error': 'A retirada deste pedido já foi totalmente encerrada.'}, status=409)
+                if tarefa.solicitacao_id is None:
+                    if etapa:
+                        return Response(
+                            {'error': 'Tarefa avulsa não possui pedido vinculado para etapa de locação.'},
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        )
+                    if Inventario.objects.filter(tarefa=tarefa).exclude(
+                        status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
+                    ).exists():
+                        return Response({'error': 'Já existe inventário enviado para esta tarefa.'}, status=409)
+                else:
+                    if not etapa:
+                        return Response(
+                            {'error': 'Informe a etapa da locação para tarefas vinculadas a pedido.'},
+                            status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        )
+                    pedido = SolicitacaoInteresse.objects.select_for_update().filter(
+                        pk=tarefa.solicitacao_id, empresa=empresa, status__in=RESERVATION_STATES,
+                    ).first()
+                    if pedido is None:
+                        return Response({
+                            'error': 'O pedido desta tarefa não está mais disponível para envio.',
+                            'codigo': 'PEDIDO_INDISPONIVEL',
+                        }, status=409)
+                    etapas = list(pedido.inventarios_locacao.exclude(
+                        status_auditoria__in=[Inventario.StatusAuditoria.REJEITADO, Inventario.StatusAuditoria.REVOGADO],
+                    ).values_list('etapa_locacao', 'status_auditoria'))
+                    if etapa == Inventario.EtapaLocacao.ENTREGA:
+                        if any(fase == etapa for fase, _ in etapas):
+                            return Response({'error': 'Já existe inventário para esta etapa.'}, status=409)
+                    elif etapa == Inventario.EtapaLocacao.DEVOLUCAO:
+                        if (Inventario.EtapaLocacao.ENTREGA, Inventario.StatusAuditoria.APROVADO) not in etapas:
+                            return Response({'error': 'A entrega precisa ser aprovada antes da retirada.'}, status=409)
+                        if any(
+                            fase == etapa and st in (Inventario.StatusAuditoria.EM_ANALISE, Inventario.StatusAuditoria.DIVERGENTE)
+                            for fase, st in etapas
+                        ):
+                            return Response({'error': 'Já existe inventário de retirada em análise.'}, status=409)
+                        if not order_field_balance(pedido):
+                            return Response({'error': 'A retirada deste pedido já foi totalmente encerrada.'}, status=409)
 
             inventario, created = Inventario.objects.get_or_create(
                 id=inventario_id,
@@ -370,10 +386,16 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                 return self.resposta_reenvio(inventario, request.user)
 
             policy = mobile_policy(request.user, regra)
-            inventario.regra_snapshot = {
+            snapshot = {
                 key: value for key, value in policy.items()
                 if key not in ('servidor_hora_local', 'dentro_horario_permitido')
             }
+            if validated_data.get('_regra_versao_captura') is not None:
+                snapshot['regra_versao_captura'] = validated_data['_regra_versao_captura']
+                snapshot['regra_alterada_apos_captura'] = bool(validated_data.get('_regra_alterada'))
+            if validated_data.get('_motivos_divergencia_regra'):
+                snapshot['motivos_divergencia_regra'] = sorted(set(validated_data['_motivos_divergencia_regra']))
+            inventario.regra_snapshot = snapshot
             inventario.save(update_fields=['regra_snapshot'])
 
             item_ids = [
@@ -385,7 +407,7 @@ class SincronizacaoAPIView(MobileDeviceAPIView):
                 return Response({'error': 'Identificadores de itens em conflito.'}, status=409)
 
             # Persiste os itens com limpeza de arquivos órfãos em caso de rollback ou falha de storage
-            houve_divergencia = False
+            houve_divergencia = bool(validated_data.get('_regra_alterada'))
             saved_files = []
             try:
                 for item, item_id in zip(itens_data, item_ids):
@@ -567,7 +589,22 @@ class TarefasMobileAPIView(MobileDeviceAPIView):
         ).filter(
             Q(solicitacao__isnull=True)
             | Q(solicitacao__empresa=request.user.empresa, solicitacao__status__in=RESERVATION_STATES)
-        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo')
+        ).select_related('solicitacao').prefetch_related('solicitacao__itens__classe_ativo').order_by('-criado_em', '-pk')
+
+        paginado = 'page' in request.query_params or 'page_size' in request.query_params
+        total = None
+        page = 1
+        page_size = 50
+        if paginado:
+            try:
+                page = max(1, int(request.query_params.get('page', 1)))
+                page_size = min(200, max(1, int(request.query_params.get('page_size', 50))))
+            except (TypeError, ValueError):
+                return Response({'error': 'Parâmetros de paginação inválidos.'}, status=400)
+            total = tasks.count()
+            offset = (page - 1) * page_size
+            tasks = tasks[offset:offset + page_size]
+
         result = []
         for task in tasks:
             order = task.solicitacao
@@ -581,6 +618,14 @@ class TarefasMobileAPIView(MobileDeviceAPIView):
                     'status_logistica': order.status_logistica,
                     'itens': [str(item) for item in order.itens.all()],
                 } if order else None,
+            })
+        if paginado:
+            return Response({
+                'results': result,
+                'count': total,
+                'page': page,
+                'page_size': page_size,
+                'has_next': ((page - 1) * page_size + len(result)) < total,
             })
         return Response(result)
 
