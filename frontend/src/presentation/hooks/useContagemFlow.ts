@@ -2,6 +2,7 @@ import {useCallback, useEffect, useState} from 'react';
 import {
   DevAnalysisOptions,
   getDevAnalysisOptions,
+  GradilCountMode,
 } from '../../core/ai/devLabConfig';
 import {container} from '../../core/di/container';
 import {
@@ -33,6 +34,7 @@ export function useContagemFlow(
   objetos: readonly AnalysisObject[] | null,
   escopo: string,
   quantidadesManuais: Record<string, number>,
+  gradilMode: GradilCountMode = 'auto',
 ) {
   const [state, setState] = useState<State>({status: 'processing'});
   const [justificativa, setJustificativa] = useState('');
@@ -79,7 +81,10 @@ export function useContagemFlow(
     let cancelled = false;
     setState({status: 'processing'});
     setDetections([]);
-    const activeOptions = runNonce > 0 ? runOptions : getDevAnalysisOptions();
+    const activeOptions: DevAnalysisOptions = {
+      ...(runNonce > 0 ? runOptions : getDevAnalysisOptions()),
+      gradilMode,
+    };
     container.contarObjetos
       .execute(imageUri, cameraPitch, activeOptions, objetos)
       .then(resultado => {
@@ -94,7 +99,7 @@ export function useContagemFlow(
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imageUri, cameraPitch, runNonce, runOptions, objetosKey, apenasManual]);
+  }, [imageUri, cameraPitch, runNonce, runOptions, objetosKey, apenasManual, gradilMode]);
 
   const reanalisar = useCallback((overrideOptions?: DevAnalysisOptions) => {
     setJustificativa('');
@@ -103,6 +108,29 @@ export function useContagemFlow(
   }, []);
 
   const aplicarDeteccoes = useCallback((next: Detection[]) => setDetections([...next]), []);
+
+  const aplicarContagemGradil = useCallback((gradilDetections: Detection[]) => {
+    setDetections(prev => {
+      const others = prev.filter(d => d.label !== 'Gradil');
+      const next = [...others, ...gradilDetections];
+      setState(curr => {
+        if (curr.status !== 'done') return curr;
+        const nextPorClasse = {...curr.resultado.porClasse, Gradil: gradilDetections.length};
+        const nextTotal = totalOf(nextPorClasse);
+        return {
+          status: 'done',
+          resultado: {
+            ...curr.resultado,
+            detections: next,
+            porClasse: nextPorClasse,
+            total: nextTotal,
+            gradilModeUsed: 'GUIDE_LINE',
+          },
+        };
+      });
+      return next;
+    });
+  }, []);
 
   const adicionarMarcador = useCallback((x: number, y: number) => {
     setDetections(prev => [...prev, criarMarcadorManual(x, y)]);
@@ -198,6 +226,7 @@ export function useContagemFlow(
     regra,
     detections,
     aplicarDeteccoes,
+    aplicarContagemGradil,
     porClasseConfirmada,
     adicionarMarcador,
     removerMarcador,

@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {captureRef, releaseCapture} from 'react-native-view-shot';
-import { useDevAnalysisOptions } from '../../core/ai/devLabConfig';
+import { GradilCountMode, useDevAnalysisOptions } from '../../core/ai/devLabConfig';
 import {ANALYSIS_OBJECTS, AnalysisObject, companyAnalysisObjects, filtrarObjetos} from '../../core/ai/analysisCatalog';
 import {finalizePerfReportWithMarkers, nowMs} from '../../core/ai/perfTelemetry';
 import { container } from '../../core/di/container';
@@ -24,6 +24,7 @@ import {
 import { AnalysisOptionsBar } from '../components/AnalysisOptionsBar';
 import { DetectionEditor, DetectionPreview } from '../components/DetectionEditor';
 import { buildMarkerColorMap } from '../components/DetectionMarkerLayer';
+import { GradilGuideLineModal } from '../components/GradilGuideLineModal';
 import { PlacarDeteccoes } from '../components/PlacarDeteccoes';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useContagemFlow } from '../hooks/useContagemFlow';
@@ -50,6 +51,9 @@ export function ResultScreen({ route, navigation }: Props) {
   const [selecionados, setSelecionados] = useState<AnalysisObject[]>([]);
   const [objetosConfirmados, setObjetosConfirmados] = useState<AnalysisObject[] | null>(null);
   const [escopo, setEscopo] = useState('livre');
+  const [gradilMode, setGradilMode] = useState<GradilCountMode>('auto');
+  const [guideLineOpen, setGuideLineOpen] = useState(false);
+  const autoOpenedGuideRef = useRef(false);
 
   useEffect(() => {
     let ativo = true;
@@ -82,8 +86,23 @@ export function ResultScreen({ route, navigation }: Props) {
     regra,
     detections,
     aplicarDeteccoes,
+    aplicarContagemGradil,
     porClasseConfirmada,
-  } = useContagemFlow(imageUri, undefined, objetosConfirmados, escopo, quantidades);
+  } = useContagemFlow(imageUri, undefined, objetosConfirmados, escopo, quantidades, gradilMode);
+
+  const gradilConfirmado = Boolean(objetosConfirmados?.some(o => o.codigo === 'gradil'));
+
+  useEffect(() => {
+    if (
+      gradilConfirmado &&
+      gradilMode === 'guide_line' &&
+      state.status === 'done' &&
+      !autoOpenedGuideRef.current
+    ) {
+      autoOpenedGuideRef.current = true;
+      setGuideLineOpen(true);
+    }
+  }, [gradilConfirmado, gradilMode, state.status]);
 
   const markerColorMap = useMemo(() => {
     const selectedLabels = (objetosConfirmados ?? []).map(item =>
@@ -270,9 +289,37 @@ export function ResultScreen({ route, navigation }: Props) {
         </ScrollView>
         {(!!catalogo?.length || manuais.length > 0) && (
           <View style={styles.selectFooter}>
+            {selecionados.some(o => o.codigo === 'gradil') && (
+              <View style={styles.gradilModeBox}>
+                <Text style={styles.gradilModeTitle}>Modo de contagem do Gradil (CV sem YOLO):</Text>
+                <View style={styles.gradilModeRow}>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityState={{selected: gradilMode === 'auto'}}
+                    onPress={() => setGradilMode('auto')}
+                    style={[styles.gradilModeBtn, gradilMode === 'auto' && styles.gradilModeBtnActive]}>
+                    <Text style={[styles.gradilModeBtnText, gradilMode === 'auto' && styles.gradilModeBtnTextActive]}>
+                      Automático
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityState={{selected: gradilMode === 'guide_line'}}
+                    onPress={() => setGradilMode('guide_line')}
+                    style={[styles.gradilModeBtn, gradilMode === 'guide_line' && styles.gradilModeBtnActive]}>
+                    <Text style={[styles.gradilModeBtnText, gradilMode === 'guide_line' && styles.gradilModeBtnTextActive]}>
+                      Risco / Linha-Guia
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
             <PrimaryButton
               label={buttonLabel}
-              onPress={() => setObjetosConfirmados([...selecionados])}
+              onPress={() => {
+                autoOpenedGuideRef.current = false;
+                setObjetosConfirmados([...selecionados]);
+              }}
               disabled={selecionados.length === 0 && !temManual}
             />
           </View>
@@ -283,7 +330,9 @@ export function ResultScreen({ route, navigation }: Props) {
 
   const nomesSelecionados = [...objetosConfirmados.map(item => item.nome),
     ...Object.keys(quantidades).filter(nome => quantidades[nome] > 0).map(nome => `${nome} (manual)`)].join(', ');
-  const possuiYolo = objetosConfirmados.some(item => item.modelo !== 'efficientdet_lite2');
+  const possuiYolo = objetosConfirmados.some(
+    item => item.modelo !== 'efficientdet_lite2' && item.codigo !== 'gradil',
+  );
 
   if (state.status === 'processing') {
     return (
@@ -346,9 +395,52 @@ export function ResultScreen({ route, navigation }: Props) {
           <Text style={styles.muted}>Mostrar marcadores</Text>
           <Switch accessibilityLabel="Mostrar marcadores" value={showMarkers} onValueChange={setShowMarkers} />
         </View>
+        {gradilConfirmado && (
+          <View style={styles.gradilModeBox}>
+            <Text style={styles.gradilModeTitle}>
+              Gradil (100% CV sem YOLO){resultado.gradilModeUsed ? ` · ${resultado.gradilModeUsed}` : ''}
+            </Text>
+            <View style={styles.gradilModeRow}>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityState={{selected: gradilMode === 'auto'}}
+                onPress={() => {
+                  setGradilMode('auto');
+                  setGuideLineOpen(false);
+                }}
+                style={[styles.gradilModeBtn, gradilMode === 'auto' && styles.gradilModeBtnActive]}>
+                <Text style={[styles.gradilModeBtnText, gradilMode === 'auto' && styles.gradilModeBtnTextActive]}>
+                  Automático
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                accessibilityRole="button"
+                accessibilityState={{selected: gradilMode === 'guide_line'}}
+                onPress={() => {
+                  setGradilMode('guide_line');
+                  setGuideLineOpen(true);
+                }}
+                style={[styles.gradilModeBtn, gradilMode === 'guide_line' && styles.gradilModeBtnActive]}>
+                <Text style={[styles.gradilModeBtnText, gradilMode === 'guide_line' && styles.gradilModeBtnTextActive]}>
+                  Risco / Linha-Guia
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
         <Text style={styles.muted}>
           Toque na imagem para revisar as detecções.
         </Text>
+        <GradilGuideLineModal
+          visible={guideLineOpen}
+          uri={imageUri}
+          colorMap={markerColorMap}
+          onCancel={() => setGuideLineOpen(false)}
+          onApply={nextGradil => {
+            aplicarContagemGradil(nextGradil);
+            setGuideLineOpen(false);
+          }}
+        />
         {editorOpen && (
           <DetectionEditor
             uri={imageUri}
@@ -549,5 +641,47 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
     backgroundColor: theme.colors.background,
+    gap: theme.spacing.sm,
+  },
+  gradilModeBox: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    padding: 10,
+    gap: 8,
+  },
+  gradilModeTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: theme.colors.text,
+  },
+  gradilModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  gradilModeBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: theme.radius.sm,
+    borderWidth: 1.5,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gradilModeBtnActive: {
+    borderColor: theme.colors.primary,
+    backgroundColor: '#EFF6FF',
+  },
+  gradilModeBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.text,
+  },
+  gradilModeBtnTextActive: {
+    color: '#1D4ED8',
+    fontWeight: '700',
   },
 });
