@@ -10,6 +10,8 @@ on:
 jobs:
   build-ios:
     runs-on: macos-latest
+    env:
+      USE_FRAMEWORKS: dynamic
     defaults:
       run:
         working-directory: frontend
