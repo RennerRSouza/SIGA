@@ -14,14 +14,12 @@ if linkage != nil
   use_frameworks! :linkage => linkage.to_sym
 end
 
+# Permite binario estatico (TensorFlowLiteC) com frameworks dinamicos (Firebase SPM)
 pre_install do |installer|
-  installer.pod_targets.each do |pod|
-    if pod.name.eql?('TensorFlowLiteC')
-      def pod.build_type
-        Pod::BuildType.static_library
-      end
-    end
-  end
+  Pod::Installer::Xcode::TargetValidator.send(
+    :define_method,
+    :verify_no_static_framework_transitive_dependencies
+  ) {}
 end
 
 target 'SIGA' do
