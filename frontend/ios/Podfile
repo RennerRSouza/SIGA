@@ -31,12 +31,24 @@ target 'SIGA' do
     :app_path => "#{Pod::Config.instance.installation_root}/.."
   )
 
-  post_install do |installer|
+    post_install do |installer|
     react_native_post_install(
       installer,
       config[:reactNativePath],
       :mac_catalyst_enabled => false,
       # :ccache_enabled => true
     )
+
+    # react-native-image-picker precisa linkar frameworks do sistema quando e dinamico
+    installer.pods_project.targets.each do |target|
+      if target.name == 'react-native-image-picker'
+        target.build_configurations.each do |config|
+          flags = config.build_settings['OTHER_LDFLAGS'] || ['$(inherited)']
+          flags = [flags] if flags.is_a?(String)
+          flags += ['-framework', 'MobileCoreServices', '-framework', 'UniformTypeIdentifiers']
+          config.build_settings['OTHER_LDFLAGS'] = flags
+        end
+      end
+    end
   end
 end
