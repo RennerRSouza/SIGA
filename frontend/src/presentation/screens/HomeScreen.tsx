@@ -2,6 +2,7 @@ import {useFocusEffect} from '@react-navigation/native';
 import {NativeStackScreenProps} from '@react-navigation/native-stack';
 import React, {useCallback, useEffect, useState} from 'react';
 import {
+  Image,
   PermissionsAndroid,
   Platform,
   SafeAreaView,
@@ -114,9 +115,16 @@ export function HomeScreen({navigation}: Props) {
       <StatusBar barStyle="dark-content" />
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.header}>
-          <View>
-            <Text style={styles.greeting}>SIGA</Text>
-            <Text style={styles.subtitle}>Gestão inteligente de ativos</Text>
+          <View style={styles.brandRow}>
+            <Image
+              source={require('../../../assets/branding/siga-logo.png')}
+              style={styles.brandLogo}
+              accessibilityLabel="Logo SIGA"
+            />
+            <View>
+              <Text style={styles.greeting}>SIGA</Text>
+              <Text style={styles.subtitle}>Gestão inteligente de ativos</Text>
+            </View>
           </View>
           <TouchableOpacity
             style={styles.configButton}
@@ -270,6 +278,8 @@ const styles = StyleSheet.create({
     marginBottom: 32,
     marginTop: 16,
   },
+  brandRow: {flexDirection: 'row', alignItems: 'center', gap: 12},
+  brandLogo: {width: 46, height: 46, borderRadius: 12},
   greeting: {fontSize: 24, fontWeight: 'bold', color: '#1A1A1A'},
   subtitle: {fontSize: 13, color: '#64748B', marginTop: 4},
   logoutButton: {alignSelf: 'flex-start', paddingVertical: 6, marginTop: 6, marginBottom: 16},

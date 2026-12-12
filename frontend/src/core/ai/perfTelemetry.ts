@@ -4,6 +4,7 @@ import type {
   ModelKey,
   SahiMode,
 } from './devLabConfig';
+import type {RowFilterTimings} from './tableRowFilter';
 
 export interface TilePerfMetrics {
   index: number;
@@ -75,6 +76,7 @@ export interface CountingPerfReport {
   inferenceStageMs: number;
   screwDecodeMs: number;
   rowFilterMs: number;
+  rowFilterTimings?: RowFilterTimings;
   postprocessMs: number;
   markerLayoutMs: number | null;
   markerRenderMs: number | null;
@@ -242,6 +244,16 @@ export function startJsResponsivenessProbe(intervalMs = 16): JsResponsivenessPro
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
+      }
+      // Captura eventual bloqueio síncrono ocorrido imediatamente antes do stop() (ex.: rowFilterMs)
+      const finalLag = Math.max(0, nowMs() - lastExpected);
+      if (finalLag > 0) {
+        sampleCount += 1;
+        totalLag += finalLag;
+        if (finalLag > maxLag) maxLag = finalLag;
+        if (finalLag >= 50) stallsOver50ms += 1;
+        if (finalLag >= 100) stallsOver100ms += 1;
+        if (finalLag > 16.67) droppedFrames += Math.floor(finalLag / 16.67);
       }
       const after = readJsHeapUsedMb();
       if (after.usedMb !== null) {

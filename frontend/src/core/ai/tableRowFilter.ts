@@ -133,6 +133,16 @@ export interface DiagnosticPair {
   slots: DiagnosticSlot[];
 }
 
+export interface RowFilterTimings {
+  screwCalibrateMs: number;
+  orientationEstimateMs: number;
+  initialGroupingMs: number;
+  angleRefinementMs: number;
+  angleRefinementCalls: number;
+  pairingAndAlignmentMs: number;
+  totalMs: number;
+}
+
 export interface TableRowFilterDiagnostics {
   orientationDeg: number;
   frame: OrientationFrame;
@@ -153,6 +163,7 @@ export interface TableRowFilterDiagnostics {
     rejectedAssumedTables: number;
     directObjects: number;
   };
+  timings?: RowFilterTimings;
 }
 
 export interface LineFit {
@@ -305,9 +316,59 @@ function fitTransverseLine(
  */
 export function estimarOrientacaoDominante(points: Vec2[]): OrientationFrame {
   // Com menos de 4 pontos (ex: 1 única mesa com 2 juntas lado a lado), assume pilhas verticais
-  if (points.length < 4) {
+  const n = points.length;
+  if (n < 4) {
     return {uL: {x: 0, y: -1}, uT: {x: 1, y: 0}};
   }
+
+  // Pré-computa vizinhos cuja distância euclidiana permite absDl in [0.012, 0.24] e absDt <= 0.03
+  // (0.012^2 = 0.000144; 0.24^2 + 0.03^2 = 0.0585). Evita N^2 × 45 acessos de objeto repetidos.
+  const px = new Float64Array(n);
+  const py = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    px[i] = points[i].x;
+    py[i] = points[i].y;
+  }
+
+  const MIN_D2 = 0.012 * 0.012;
+  const MAX_D2 = 0.24 * 0.24 + 0.03 * 0.03 + 1e-12;
+  const rowOffsets = new Int32Array(n + 1);
+  let totalPairs = 0;
+  for (let i = 0; i < n; i++) {
+    const xi = px[i];
+    const yi = py[i];
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const dx = px[j] - xi;
+      const dy = py[j] - yi;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= MIN_D2 && d2 <= MAX_D2) {
+        totalPairs++;
+      }
+    }
+    rowOffsets[i + 1] = totalPairs;
+  }
+
+  const nearDx = new Float64Array(totalPairs);
+  const nearDy = new Float64Array(totalPairs);
+  let cursor = 0;
+  for (let i = 0; i < n; i++) {
+    const xi = px[i];
+    const yi = py[i];
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const dx = px[j] - xi;
+      const dy = py[j] - yi;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= MIN_D2 && d2 <= MAX_D2) {
+        nearDx[cursor] = dx;
+        nearDy[cursor] = dy;
+        cursor++;
+      }
+    }
+  }
+
+  const INV_2_SIGMA2 = 1 / (2 * 0.022 * 0.022);
 
   const scoreAngle = (rad: number): number => {
     const ux = Math.cos(rad);
@@ -316,24 +377,26 @@ export function estimarOrientacaoDominante(points: Vec2[]): OrientationFrame {
     const ty = ux;
 
     let total = 0;
-    for (let i = 0; i < points.length; i++) {
+    for (let i = 0; i < n; i++) {
       let bestFwdDl = Infinity;
       let bestFwdDt = 0;
+      let bestFwdCost = Infinity;
       let bestBwdDl = Infinity;
       let bestBwdDt = 0;
+      let bestBwdCost = Infinity;
 
-      for (let j = 0; j < points.length; j++) {
-        if (i === j) {
-          continue;
-        }
-        const dx = points[j].x - points[i].x;
-        const dy = points[j].y - points[i].y;
+      const start = rowOffsets[i];
+      const end = rowOffsets[i + 1];
+      for (let k = start; k < end; k++) {
+        const dx = nearDx[k];
+        const dy = nearDy[k];
         const dl = dx * ux + dy * uy;
-        const absDl = Math.abs(dl);
+        const absDl = dl < 0 ? -dl : dl;
         if (absDl < 0.012 || absDl > 0.24) {
           continue;
         }
-        const absDt = Math.abs(dx * tx + dy * ty);
+        const dt = dx * tx + dy * ty;
+        const absDt = dt < 0 ? -dt : dt;
         if (absDt > 0.03) {
           continue;
         }
@@ -341,22 +404,24 @@ export function estimarOrientacaoDominante(points: Vec2[]): OrientationFrame {
         // Prefere o vizinho imediato mais alinhado (tolera leve afunilamento de perspectiva)
         const cost = absDl + absDt * 2.5;
         if (dl > 0) {
-          if (cost < bestFwdDl + bestFwdDt * 2.5) {
+          if (cost < bestFwdCost) {
             bestFwdDl = absDl;
             bestFwdDt = absDt;
+            bestFwdCost = cost;
           }
-        } else if (cost < bestBwdDl + bestBwdDt * 2.5) {
+        } else if (cost < bestBwdCost) {
           bestBwdDl = absDl;
           bestBwdDt = absDt;
+          bestBwdCost = cost;
         }
       }
 
       if (bestFwdDl < Infinity) {
-        const align = Math.exp(-(bestFwdDt * bestFwdDt) / (2 * 0.022 * 0.022));
+        const align = Math.exp(-(bestFwdDt * bestFwdDt) * INV_2_SIGMA2);
         total += align * (1 / (Math.max(bestFwdDl, 0.05) + 0.05));
       }
       if (bestBwdDl < Infinity) {
-        const align = Math.exp(-(bestBwdDt * bestBwdDt) / (2 * 0.022 * 0.022));
+        const align = Math.exp(-(bestBwdDt * bestBwdDt) * INV_2_SIGMA2);
         total += align * (1 / (Math.max(bestBwdDl, 0.05) + 0.05));
       }
       // Bônus de cadeia contínua ponderado pela uniformidade entre passo anterior e próximo
@@ -364,7 +429,7 @@ export function estimarOrientacaoDominante(points: Vec2[]): OrientationFrame {
       if (bestFwdDl < Infinity && bestBwdDl < Infinity) {
         const ratio = Math.min(bestFwdDl, bestBwdDl) / Math.max(bestFwdDl, bestBwdDl);
         const avgDt = (bestFwdDt + bestBwdDt) / 2;
-        const alignAvg = Math.exp(-(avgDt * avgDt) / (2 * 0.022 * 0.022));
+        const alignAvg = Math.exp(-(avgDt * avgDt) * INV_2_SIGMA2);
         total += 16 * ratio * ratio * alignAvg;
       }
     }
@@ -399,33 +464,33 @@ export function estimarOrientacaoDominante(points: Vec2[]): OrientationFrame {
 
   // Para pilhas horizontais densas (>= 20 pontos), refina o ângulo pela nitidez do perfil de projeção transversal
   const coarseRad = (bestDeg * Math.PI) / 180;
-  if (points.length >= 20 && Math.abs(Math.sin(coarseRad)) < 0.45) {
+  if (n >= 20 && Math.abs(Math.sin(coarseRad)) < 0.45) {
+    const tsBuf = new Float64Array(n);
     const computeSharpness = (degVal: number): number => {
       const r = (degVal * Math.PI) / 180;
       const tx = -Math.sin(r);
       const ty = Math.cos(r);
-      const ts = points.map(p => p.x * tx + p.y * ty);
-      let tMin = Infinity;
-      let tMax = -Infinity;
-      for (const t of ts) {
-        if (t < tMin) {
-          tMin = t;
-        }
-        if (t > tMax) {
-          tMax = t;
-        }
+      for (let i = 0; i < n; i++) {
+        tsBuf[i] = px[i] * tx + py[i] * ty;
       }
+      tsBuf.sort();
+      const tMin = tsBuf[0];
+      const tMax = tsBuf[n - 1];
       if (!Number.isFinite(tMin) || !Number.isFinite(tMax)) {
         return 0;
       }
       let sharp = 0;
+      let lo = 0;
+      let hi = 0;
       for (let b = tMin; b <= tMax; b += 0.004) {
-        let count = 0;
-        for (const t of ts) {
-          if (t >= b && t < b + 0.008) {
-            count++;
-          }
+        const bEnd = b + 0.008;
+        while (lo < n && tsBuf[lo] < b) {
+          lo++;
         }
+        while (hi < n && tsBuf[hi] < bEnd) {
+          hi++;
+        }
+        const count = hi - lo;
         sharp += count * count;
       }
       return sharp;
@@ -2822,10 +2887,17 @@ function groupRowsInFrame(
  * diagnósticos de todas as filas interpretadas, pares, micro-filas descartadas e slots
  * assumidos sem anotação direta da IA (com verificação opcional de parafuso e anti-duplicação).
  */
+const rfNowMs = (): number => {
+  const perf = (globalThis as {performance?: {now?: () => number}}).performance;
+  return perf && typeof perf.now === 'function' ? perf.now() : Date.now();
+};
+const rfRoundMs = (ms: number): number => Math.round(ms * 100) / 100;
+
 export function filtrarEParearDeteccoesComDiagnostico(
   rawDetections: Detection[],
   options: FilterRowOptions = {},
 ): {detections: Detection[]; diagnostics: TableRowFilterDiagnostics} {
+  const tFilterStart = rfNowMs();
   if (rawDetections.length === 0) {
     const emptyFrame: OrientationFrame = {uL: {x: 0, y: -1}, uT: {x: 1, y: 0}};
     return {
@@ -2849,6 +2921,15 @@ export function filtrarEParearDeteccoesComDiagnostico(
           rejectedAssumedTables: 0,
           directObjects: 0,
         },
+        timings: {
+          screwCalibrateMs: 0,
+          orientationEstimateMs: 0,
+          initialGroupingMs: 0,
+          angleRefinementMs: 0,
+          angleRefinementCalls: 0,
+          pairingAndAlignmentMs: 0,
+          totalMs: 0,
+        },
       },
     };
   }
@@ -2859,9 +2940,11 @@ export function filtrarEParearDeteccoesComDiagnostico(
   const joints = rawDetections.filter(d => d.label === 'table_joint');
   const directObjects = rawDetections.filter(d => d.label !== 'table_joint');
   const useScrewScan = Boolean(options.imageRgba) && options.enableScrewVerification !== false;
+  const tScrewCal0 = rfNowMs();
   const screwSig = useScrewScan
     ? calibrateScrewSignature(options.imageRgba!, joints)
     : null;
+  const screwCalibrateMs = rfRoundMs(rfNowMs() - tScrewCal0);
   const screwScanCtx =
     useScrewScan && options.imageRgba && screwSig
       ? {imageRgba: options.imageRgba, screwSig}
@@ -2869,8 +2952,16 @@ export function filtrarEParearDeteccoesComDiagnostico(
 
   const orientationSource =
     joints.length >= 2 ? joints.map(getDetectionCenter) : rawDetections.map(getDetectionCenter);
+  const tOrient0 = rfNowMs();
   const initialFrame = estimarOrientacaoDominante(orientationSource);
+  const orientationEstimateMs = rfRoundMs(rfNowMs() - tOrient0);
+
+  const tGroup0 = rfNowMs();
   let grouping = groupRowsInFrame(joints, directObjects, initialFrame, pitch, cfg, screwScanCtx);
+  const initialGroupingMs = rfRoundMs(rfNowMs() - tGroup0);
+
+  let angleRefinementMs = 0;
+  let angleRefinementCalls = 0;
   // Trilhos fragmentados ou com inclinação sistemática (ex: perspectiva oblíqua) podem indicar
   // um eixo dominante enviesado; cada fila longa vota uma vez para corrigir o referencial.
   const crowded = grouping.initialUnpaired.some((row, i, orphanRows) => {
@@ -2884,6 +2975,7 @@ export function filtrarEParearDeteccoesComDiagnostico(
   const systematicSkew = longSlopes.length >= 3 && Math.abs(currMedSlope) >= 0.075;
 
   if ((crowded && grouping.initialPairs.length > 0) || systematicSkew) {
+    const tRefine0 = rfNowMs();
     const correction = Math.atan(currMedSlope);
     const correctedAngle = Math.atan2(initialFrame.uL.y, initialFrame.uL.x) + correction;
     const correctedDeg = Math.round((correctedAngle * 180) / Math.PI);
@@ -2891,6 +2983,7 @@ export function filtrarEParearDeteccoesComDiagnostico(
       pairs.reduce((total, [a, b]) => total + a.joints.length + b.joints.length, 0);
 
     for (const offset of [0, -1, 1, -2, 2]) {
+      angleRefinementCalls++;
       const theta = ((correctedDeg + offset) * Math.PI) / 180;
       const uL = {x: Math.cos(theta), y: Math.sin(theta)};
       const candidate = groupRowsInFrame(
@@ -2923,7 +3016,9 @@ export function filtrarEParearDeteccoesComDiagnostico(
         }
       }
     }
+    angleRefinementMs = rfRoundMs(rfNowMs() - tRefine0);
   }
+  const tPairing0 = rfNowMs();
   const {
     frame, rawRows, discardedMicroRows, cleanRows, removedByRowId, initialPairs, initialUnpaired,
     dedupStepFloorBase, predStepFloorBase, medT, medH, medW, anchoredSides,
@@ -3641,6 +3736,15 @@ export function filtrarEParearDeteccoesComDiagnostico(
         assumedNoAiTables,
         rejectedAssumedTables: rejectedAssumedSlots.length,
         directObjects: cleanDirectObjects.length,
+      },
+      timings: {
+        screwCalibrateMs,
+        orientationEstimateMs,
+        initialGroupingMs,
+        angleRefinementMs,
+        angleRefinementCalls,
+        pairingAndAlignmentMs: rfRoundMs(rfNowMs() - tPairing0),
+        totalMs: rfRoundMs(rfNowMs() - tFilterStart),
       },
     },
   };

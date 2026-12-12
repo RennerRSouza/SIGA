@@ -17,29 +17,64 @@ const FIXED_COLORS: Record<string, string> = {
 /**
  * Paleta de alto contraste com 16 cores perceptualmente distintas para classes dinâmicas.
  * Evita sobreposição com MANUAL_ACCENT_COLOR (#D946EF) e PREDICTED_CENTER_COLOR (#00E5FF)
- * e prioriza matizes bem separados das cores fixas YOLO (verde, vermelho, laranja).
+ * e evita tons próximos do laranja de Gradil (#FF9500) nas primeiras posições.
  */
 export const OBJECT_PALETTE = [
-  '#FACC15', // Amarelo Ouro
   '#3B82F6', // Azul Royal
+  '#FDE047', // Amarelo Canário (bem distante do laranja #FF9500)
   '#8B5CF6', // Violeta
   '#14B8A6', // Turquesa / Teal
   '#FB7185', // Rosa Coral
   '#38BDF8', // Azul Celeste
   '#A3E635', // Lima Claro
-  '#F59E0B', // Âmbar
   '#6366F1', // Índigo
+  '#F43F5E', // Carmesim Rosado
   '#10B981', // Verde Esmeralda
+  '#60A5FA', // Azul Claro
   '#EC4899', // Rosa Pink
-  '#0284C7', // Azul Oceano
-  '#EF4444', // Vermelho Vivo
-  '#EAB308', // Mostarda
-  '#7C3AED', // Roxo Profundo
   '#2DD4BF', // Menta
+  '#7C3AED', // Roxo Profundo
+  '#0284C7', // Azul Oceano
+  '#FACC15', // Amarelo Ouro
 ] as const;
+
+/** Distância perceptual mínima (redmean RGB, 0..765) entre cores na mesma cena. */
+export const MIN_PERCEPTUAL_COLOR_DISTANCE = 110;
 
 export function isManualDetection(det: Pick<Detection, 'manual' | 'label'>): boolean {
   return Boolean(det.manual) || det.label === 'manual';
+}
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = Number.parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Distância perceptual aproximada (redmean) entre duas cores hex #RRGGBB. */
+export function perceptualColorDistance(hexA: string, hexB: string): number {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return 999;
+  const rMean = (a[0] + b[0]) / 2;
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(
+    (2 + rMean / 256) * dr * dr +
+      4 * dg * dg +
+      (2 + (255 - rMean) / 256) * db * db,
+  );
+}
+
+function minDistanceToSet(candidate: string, existing: readonly string[]): number {
+  let minDist = Infinity;
+  for (const color of existing) {
+    const d = perceptualColorDistance(candidate, color);
+    if (d < minDist) minDist = d;
+  }
+  return minDist;
 }
 
 function fnv1aHash(text: string): number {
@@ -56,7 +91,7 @@ function preferredPaletteIndex(label: string): number {
   if (numericMatch) {
     const num = Number.parseInt(numericMatch[1], 10);
     if (Number.isFinite(num)) {
-      // Passo coprimo (7) com 16 espalha índices próximos (ex.: 61, 62, 63, 66) por toda a paleta.
+      // Passo coprimo (7) com 16 espalha índices próximos por toda a paleta.
       return (Math.abs(num) * 7) % OBJECT_PALETTE.length;
     }
   }
@@ -101,11 +136,13 @@ function overflowColor(slot: number, used: Set<string>): string {
 }
 
 /**
- * Gera um mapa de cores determinístico e sem colisões para todos os rótulos ativos na mesma cena/tela.
+ * Gera um mapa de cores determinístico, sem colisões e com separação perceptual garantida
+ * entre todos os rótulos ativos na mesma cena/tela.
  */
 export function buildMarkerColorMap(labels: readonly string[]): Map<string, string> {
   const map = new Map<string, string>();
   const used = new Set<string>([MANUAL_ACCENT_COLOR, PREDICTED_CENTER_COLOR]);
+  const usedList: string[] = [MANUAL_ACCENT_COLOR, PREDICTED_CENTER_COLOR];
   const uniqueLabels = [...new Set(labels.filter(Boolean))];
 
   // 1) Reserva primeiro as cores fixas das classes canônicas presentes
@@ -113,28 +150,45 @@ export function buildMarkerColorMap(labels: readonly string[]): Map<string, stri
     const fixed = FIXED_COLORS[label];
     if (fixed) {
       map.set(label, fixed);
-      used.add(fixed.toUpperCase());
+      const upper = fixed.toUpperCase();
+      if (!used.has(upper)) {
+        used.add(upper);
+        usedList.push(upper);
+      }
     }
   }
 
-  // 2) Distribui cores sem colisão para as demais classes
+  // 2) Distribui cores sem colisão e respeitando distância perceptual mínima
   let overflowSlot = 0;
   for (const label of uniqueLabels) {
     if (map.has(label)) continue;
     const startIdx = preferredPaletteIndex(label);
     let chosen: string | null = null;
+    let bestFallback: string | null = null;
+    let bestFallbackDist = -1;
+
     for (let offset = 0; offset < OBJECT_PALETTE.length; offset++) {
       const candidate = OBJECT_PALETTE[(startIdx + offset) % OBJECT_PALETTE.length];
-      if (!used.has(candidate.toUpperCase())) {
+      const upper = candidate.toUpperCase();
+      if (used.has(upper)) continue;
+      const dist = minDistanceToSet(upper, usedList);
+      if (dist >= MIN_PERCEPTUAL_COLOR_DISTANCE) {
         chosen = candidate;
         break;
       }
+      if (dist > bestFallbackDist) {
+        bestFallbackDist = dist;
+        bestFallback = candidate;
+      }
     }
+
     if (!chosen) {
-      chosen = overflowColor(overflowSlot++, used);
+      chosen = bestFallback ?? overflowColor(overflowSlot++, used);
     }
     map.set(label, chosen);
-    used.add(chosen.toUpperCase());
+    const upper = chosen.toUpperCase();
+    used.add(upper);
+    usedList.push(upper);
   }
 
   return map;

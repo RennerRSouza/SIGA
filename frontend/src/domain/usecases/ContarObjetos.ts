@@ -219,6 +219,7 @@ export class ContarObjetos {
         inferenceStageMs,
         screwDecodeMs,
         rowFilterMs,
+        rowFilterTimings: diagnostics?.timings,
         postprocessMs: postprocessPerfMs,
         markerLayoutMs: null,
         markerRenderMs: null,

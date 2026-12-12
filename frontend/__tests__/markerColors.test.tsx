@@ -7,7 +7,11 @@ import {
   MANUAL_ACCENT_COLOR,
   markerColor,
 } from '../src/presentation/components/DetectionMarkerLayer';
-import {PREDICTED_CENTER_COLOR} from '../src/presentation/utils/markerColors';
+import {
+  MIN_PERCEPTUAL_COLOR_DISTANCE,
+  perceptualColorDistance,
+  PREDICTED_CENTER_COLOR,
+} from '../src/presentation/utils/markerColors';
 import {makeManualDetection} from '../src/core/utils/detectionEditorState';
 import type {Detection} from '../src/domain/entities/Detection';
 
@@ -29,6 +33,28 @@ describe('markerColors e diferenciação IA × Humano', () => {
     for (const c of dynColors) {
       expect(c).not.toBe(MANUAL_ACCENT_COLOR);
       expect(c).not.toBe(PREDICTED_CENTER_COLOR);
+    }
+  });
+
+  it('garante separação perceptual entre Gradil, Bistrô Marrom, Bicicleta e Gato (regressão QA físico)', () => {
+    // Caso exato apontado pelo Critic no Galaxy S23 Ultra: Gradil (#FF9500) vs Bicicleta (efficientdet_lite2_1)
+    const qaFour = ['Gradil', 'table_joint', 'efficientdet_lite2_1', 'efficientdet_lite2_16'];
+    const map = buildMarkerColorMap(qaFour);
+    const colors = qaFour.map(l => markerColor(l, map));
+
+    expect(new Set(colors).size).toBe(4);
+    for (let i = 0; i < colors.length; i++) {
+      expect(perceptualColorDistance(colors[i], MANUAL_ACCENT_COLOR)).toBeGreaterThanOrEqual(
+        MIN_PERCEPTUAL_COLOR_DISTANCE,
+      );
+      expect(perceptualColorDistance(colors[i], PREDICTED_CENTER_COLOR)).toBeGreaterThanOrEqual(
+        MIN_PERCEPTUAL_COLOR_DISTANCE,
+      );
+      for (let j = i + 1; j < colors.length; j++) {
+        expect(perceptualColorDistance(colors[i], colors[j])).toBeGreaterThanOrEqual(
+          MIN_PERCEPTUAL_COLOR_DISTANCE,
+        );
+      }
     }
   });
 

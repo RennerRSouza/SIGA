@@ -8,6 +8,7 @@ jest.mock('react-native-view-shot', () => ({
 jest.mock('react-native-fast-tflite', () => ({
   loadTensorflowModel: jest.fn().mockResolvedValue({
     runSync: jest.fn(() => []),
+    run: jest.fn().mockResolvedValue([]),
   }),
 }));
 

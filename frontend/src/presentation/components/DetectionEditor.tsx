@@ -226,17 +226,19 @@ export function DetectionEditor({
           </ScrollView>}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.classBar} contentContainerStyle={styles.classContent}>
             {scoreboard.map(([label, count]) => <View key={label} style={styles.classChip}><View style={[styles.dot, {backgroundColor: markerColor(label, activeColorMap)}]}/><Text style={styles.white}>{objectDisplayName(label)}: {count}</Text></View>)}
-            {(hasManualDetections || tool === 'add') && (
-              <View style={styles.classChip}>
-                <View style={styles.manualLegendRing}>
-                  <View style={styles.manualLegendCore} />
-                </View>
-                <Text style={styles.white}>Manual (cor + fúcsia)</Text>
-              </View>
-            )}
           </ScrollView>
           <View style={styles.sizeBar}>
-            <Text style={styles.sizeLabel}>Marcadores</Text>
+            <View style={styles.sizeHeader}>
+              <Text style={styles.sizeLabel}>Marcadores</Text>
+              {(hasManualDetections || tool === 'add') && (
+                <View style={styles.manualLegendPill}>
+                  <View style={styles.manualLegendRing}>
+                    <View style={styles.manualLegendCore} />
+                  </View>
+                  <Text style={styles.manualLegendText}>Manual</Text>
+                </View>
+              )}
+            </View>
             <View style={styles.sizeActions}>
               <Pressable
                 accessibilityRole="button"
@@ -301,8 +303,11 @@ const styles = StyleSheet.create({
   manualLegendRing: {width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: MANUAL_ACCENT_COLOR, alignItems: 'center', justifyContent: 'center'},
   manualLegendCore: {width: 5, height: 5, borderRadius: 2.5, backgroundColor: '#fff'},
   toolbar: {flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.78)', borderRadius: 14, padding: 4},
-  sizeBar: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.78)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4},
+  sizeBar: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(15,23,42,0.78)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4, gap: 8},
+  sizeHeader: {flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1},
   sizeLabel: {color: '#cbd5e1', fontSize: 13, fontWeight: '600'},
+  manualLegendPill: {flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(217,70,239,0.18)', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3},
+  manualLegendText: {color: '#f5d0fe', fontSize: 12, fontWeight: '700'},
   sizeActions: {flexDirection: 'row', alignItems: 'center', gap: 6},
   sizeBtn: {minWidth: 40, minHeight: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.12)', paddingHorizontal: 8},
   sizeBtnText: {color: '#fff', fontSize: 15, fontWeight: '700'},
